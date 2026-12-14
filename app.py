@@ -63,31 +63,42 @@ def map_tm(api_n, tms):
 
 def fjson(u, key=""):
     h = {"User-Agent": "Mozilla/5.0"}
-    if key: h["x-apisports-key"] = key
-    return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=14).read().decode("utf-8"))
+    if key: h["x-apisports-key"] = key.strip()
+    return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=25).read().decode("utf-8"))
 
 def pobierz_mecze_dnia(date_str, key, force=False):
     if not force and os.path.exists(TODAY_F):
         df_t = pd.read_csv(TODAY_F)
         if not df_t.empty and str(df_t["QueryDate"].iloc[0]) == date_str:
             return df_t
-    if not key: return pd.DataFrame()
+    if not key:
+        st.error("Brak klucza API_FOOTBALL_KEY w Streamlit Secrets!")
+        return pd.DataFrame()
     try:
         data = fjson(f"https://v3.football.api-sports.io/fixtures?date={date_str}", key)
+        if data.get("errors"):
+            st.error(f"Błąd z API-Football: {data['errors']}")
+            return pd.DataFrame()
         rows = []
         for it in data.get("response", []):
             fx, lg = it.get("fixture", {}), it.get("league", {})
             lid = int(lg.get("id", 0))
             lname = ID_TO_NAME.get(lid, f"{lg.get('country','')}: {lg.get('name','')}")
-            hn, an = it.get("teams", {}).get("home", {}).get("name", ""), it.get("teams", {}).get("away", {}).get("name", "")
+            hn = it.get("teams", {}).get("home", {}).get("name", "")
+            an = it.get("teams", {}).get("away", {}).get("name", "")
             dt = fx.get("date", "").replace("T", " ")[11:16]
             ref = (fx.get("referee") or "").split(",")[0].strip()
             if hn and an:
                 rows.append({"QueryDate": date_str, "EventID": str(fx.get("id", "")), "LeagueID": lid, "League": lname, "Tracked": 1 if lid in ID_TO_NAME else 0, "Time": dt, "HomeTeam": hn, "AwayTeam": an, "Referee": ref})
         df_out = pd.DataFrame(rows).sort_values(["Tracked", "Time"], ascending=[False, True]) if rows else pd.DataFrame()
-        if not df_out.empty: df_out.to_csv(TODAY_F, index=False, encoding="utf-8-sig")
+        if not df_out.empty:
+            df_out.to_csv(TODAY_F, index=False, encoding="utf-8-sig")
+        else:
+            st.warning(f"API-Football zwróciło 0 meczów na datę {date_str}.")
         return df_out
-    except Exception: return pd.DataFrame()
+    except Exception as e:
+        st.error(f"Błąd połączenia z API-Football: {e}")
+        return pd.DataFrame()
 
 @st.cache_data(ttl=1800)
 def get_tab_apifb(lid, key):
@@ -282,7 +293,7 @@ with t_main:
     r_list = sorted(r_src["Referee"].dropna().unique()) if (not r_src.empty and "Referee" in r_src.columns) else ["Brak w CSV"]
 
     st.divider()
-    st.subheader(f"2️⃣ Sędzia spotkania")
+    st.subheader("2️⃣ Sędzia spotkania")
     cr1, cr2 = st.columns([2, 1])
     sed_csv = cr1.selectbox("Sędzia (auto z API lub wybierz z CSV)", r_list)
     ak_ref = cr2.text_input("Aktywny sędzia", aref if aref else ("" if sed_csv in ["Brak w CSV", "Brak"] else sed_csv))
