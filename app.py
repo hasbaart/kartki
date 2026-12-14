@@ -94,16 +94,22 @@ def team_stats(dfl, tm, n=10):
 
 def run_ai(key, txt):
     sys_p = "Jesteś Senior Data Scientistem i Analitykiem Value Bettingu. Wykonaj: 1) PROMPT A (Data Gathering S1-S9 + tabela jakości danych; brak = BRAK DANYCH, waga 0). 2) PROMPT B (Analiza i Werdykt): 4 Prawa (Hitchens, Ockham, Loss Aversion: fractional Kelly 25% max 3% bankrolla, Bandwagon / Owczy Pęd). Priorytet: mecze z tym sędzią 100%, H2H 80%, śr. sędziego max 10%, liga max 5%. Wagi: M1 Sędzia 30%, M2 Taktyka & F/C 20%, M3 Tabela & Cleaning 20%, M4 H2H 15%, M5 Smart Money 15% (BRAK DANYCH = 0, przeskaluj resztę do 100%). BET tylko gdy EV > +5%, pewność WYSOKA/ŚREDNIA w min. 3/5 modułach, M5 != ALARM, max 2 BRAK DANYCH (inaczej NO BET). Zakończ KARTĄ WERDYKTU (MECZ, TYP, KURS, SZANSA %, IMPLIED %, EV %, STAWKA Kelly 25%, PRZYKŁAD 1000 PLN, REKOMENDACJA, PEWNOŚĆ, ARGUMENTY ZA, RYZYKA, PUŁAPKA OWCZEGO PĘDU)."
-    model = "gemini-3-flash-preview"
-    try:
-        d = json.loads(urllib.request.urlopen(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", timeout=10).read().decode("utf-8"))
-        ks = sorted([x["name"].replace("models/", "") for x in d.get("models", []) if "generateContent" in x.get("supportedGenerationMethods", []) and "flash" in x.get("name", "").lower() and "tts" not in x.get("name", "").lower() and "image" not in x.get("name", "").lower()], reverse=True)
-        if ks: model = ks[0]
-    except Exception:
-        pass
-    req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}", data=json.dumps({"systemInstruction": {"parts": [{"text": sys_p}]}, "contents": [{"parts": [{"text": txt}]}], "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096}}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-    res = json.loads(urllib.request.urlopen(req, timeout=45).read().decode("utf-8"))
-    return f"*Model: `{model}`*\n\n" + res["candidates"][0]["content"]["parts"][0]["text"]
+    modele = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash-lite"]
+    last_err = ""
+    for model in modele:
+        try:
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
+                data=json.dumps({"systemInstruction": {"parts": [{"text": sys_p}]}, "contents": [{"parts": [{"text": txt}]}], "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096}}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            res = json.loads(urllib.request.urlopen(req, timeout=45).read().decode("utf-8"))
+            return f"*Model: `{model}`*\n\n" + res["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            continue
+    raise RuntimeError(f"Wszystkie modele zwróciły błąd ({last_err})")
 
 c_l, c_b = st.columns([3, 1])
 with c_l: st.title("🟨 Tactical Cards & Fouls Hub")
