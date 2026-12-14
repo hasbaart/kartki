@@ -1,4 +1,6 @@
 import os
+import urllib.request
+import json
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -7,12 +9,12 @@ st.set_page_config(page_title="Cards & Fouls Analyzer", page_icon="🟨", layout
 
 SEASONS = ["2223", "2324", "2425", "2526", "2627"]
 LEAGUES_FD = {
-    "E0": "Anglia - Premier League",
-    "E1": "Anglia - Championship",
-    "SP1": "Hiszpania - LaLiga",
     "D1": "Niemcy - Bundesliga",
     "D2": "Niemcy - 2. Bundesliga",
+    "SP1": "Hiszpania - LaLiga",
     "I1": "Włochy - Serie A",
+    "E0": "Anglia - Premier League",
+    "E1": "Anglia - Championship",
     "I2": "Włochy - Serie B",
     "N1": "Holandia - Eredivisie",
     "B1": "Belgia - First Division A",
@@ -21,7 +23,149 @@ LEAGUES_FD = {
     "T1": "Turcja - Süper Lig",
     "P1": "Portugalia - Liga Portugal",
 }
+
+OPENLIGA_MAP = {
+    "Niemcy - Bundesliga": "bl1",
+    "Niemcy - 2. Bundesliga": "bl2",
+    "Hiszpania - LaLiga": "laliga1",
+    "Włochy - Serie A": "seriea",
+    "Anglia - Premier League": "pl",
+}
+
+TEAM_ALIASES = {
+    "FC Bayern München": "Bayern Munich",
+    "Borussia Dortmund": "Dortmund",
+    "RB Leipzig": "RB Leipzig",
+    "Bayer 04 Leverkusen": "Leverkusen",
+    "Eintracht Frankfurt": "Ein Frankfurt",
+    "VfB Stuttgart": "Stuttgart",
+    "VfL Wolfsburg": "Wolfsburg",
+    "Borussia Mönchengladbach": "M'gladbach",
+    "SC Freiburg": "Freiburg",
+    "TSG Hoffenheim": "Hoffenheim",
+    "1. FC Union Berlin": "Union Berlin",
+    "SV Werder Bremen": "Werder Bremen",
+    "1. FSV Mainz 05": "Mainz",
+    "FC Augsburg": "Augsburg",
+    "VfL Bochum 1848": "Bochum",
+    "1. FC Heidenheim 1846": "Heidenheim",
+    "FC St. Pauli": "St Pauli",
+    "Holstein Kiel": "Holstein Kiel",
+    "1. FC Köln": "FC Koln",
+    "Hamburger SV": "Hamburg",
+    "Hertha BSC": "Hertha",
+    "FC Schalke 04": "Schalke 04",
+    "Fortuna Düsseldorf": "Fortuna Dusseldorf",
+    "Hannover 96": "Hannover",
+    "1. FC Nürnberg": "Nurnberg",
+    "Karlsruher SC": "Karlsruhe",
+    "1. FC Kaiserslautern": "Kaiserslautern",
+    "SC Paderborn 07": "Paderborn",
+    "SV Elversberg": "Elversberg",
+    "SpVgg Greuther Fürth": "Greuther Furth",
+    "1. FC Magdeburg": "Magdeburg",
+    "Eintracht Braunschweig": "Braunschweig",
+    "SV Darmstadt 98": "Darmstadt",
+    "SSV Ulm 1846 Fußball": "Ulm",
+    "SSV Jahn Regensburg": "Regensburg",
+    "Preußen Münster": "Preussen Munster",
+    "Real Madrid": "Real Madrid",
+    "FC Barcelona": "Barcelona",
+    "Atlético Madrid": "Ath Madrid",
+    "Athletic Bilbao": "Ath Bilbao",
+    "Real Sociedad": "Sociedad",
+    "Real Betis": "Betis",
+    "Villarreal CF": "Villarreal",
+    "Valencia CF": "Valencia",
+    "Sevilla FC": "Sevilla",
+    "Girona FC": "Girona",
+    "CA Osasuna": "Osasuna",
+    "RC Celta": "Celta",
+    "RCD Mallorca": "Mallorca",
+    "Rayo Vallecano": "Vallecano",
+    "Getafe CF": "Getafe",
+    "Deportivo Alavés": "Alaves",
+    "UD Las Palmas": "Las Palmas",
+    "CD Leganés": "Leganes",
+    "RCD Espanyol": "Espanol",
+    "Real Valladolid": "Valladolid",
+    "Inter": "Inter",
+    "AC Milan": "Milan",
+    "Juventus": "Juventus",
+    "SSC Napoli": "Napoli",
+    "Atalanta": "Atalanta",
+    "AS Roma": "Roma",
+    "SS Lazio": "Lazio",
+    "ACF Fiorentina": "Fiorentina",
+    "Bologna FC 1909": "Bologna",
+    "Torino FC": "Torino",
+    "Udinese Calcio": "Udinese",
+    "Genoa CFC": "Genoa",
+    "Cagliari Calcio": "Cagliari",
+    "Hellas Verona": "Verona",
+    "US Lecce": "Lecce",
+    "Empoli FC": "Empoli",
+    "Parma Calcio 1913": "Parma",
+    "Como 1907": "Como",
+    "Venezia FC": "Venezia",
+    "AC Monza": "Monza",
+    "Manchester City": "Man City",
+    "Manchester United": "Man United",
+    "Liverpool FC": "Liverpool",
+    "Arsenal FC": "Arsenal",
+    "Chelsea FC": "Chelsea",
+    "Tottenham Hotspur": "Tottenham",
+    "Newcastle United": "Newcastle",
+    "Aston Villa": "Aston Villa",
+    "West Ham United": "West Ham",
+    "Brighton & Hove Albion": "Brighton",
+    "Wolverhampton Wanderers": "Wolves",
+    "Nottingham Forest": "Nott'm Forest",
+    "Crystal Palace": "Crystal Palace",
+    "Brentford FC": "Brentford",
+    "Fulham FC": "Fulham",
+    "AFC Bournemouth": "Bournemouth",
+    "Everton FC": "Everton",
+    "Leicester City": "Leicester",
+    "Ipswich Town": "Ipswich",
+    "Southampton FC": "Southampton",
+}
+
 CSV_CACHE_FILE = "baza_pelna_5lat.csv"
+
+
+def dopasuj_nazwe_druzyny(nazwa_api, dostepne_druzyny):
+    if nazwa_api in TEAM_ALIASES and TEAM_ALIASES[nazwa_api] in dostepne_druzyny:
+        return TEAM_ALIASES[nazwa_api]
+    if nazwa_api in dostepne_druzyny:
+        return nazwa_api
+    slowa = [w.lower() for w in nazwa_api.replace(".", "").split() if len(w) > 3 and w.lower() not in ["calcio", "united", "city", "sport"]]
+    for d in dostepne_druzyny:
+        d_low = d.lower()
+        if any(s in d_low for s in slowa):
+            return d
+    return dostepne_druzyny[0] if dostepne_druzyny else ""
+
+
+@st.cache_data(ttl=1800)
+def pobierz_kolejke_openligadb(shortcut):
+    url = f"https://api.openligadb.de/getmatchdata/{shortcut}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        mecze = []
+        for m in data:
+            t1 = m.get("team1", {}).get("teamName", "")
+            t2 = m.get("team2", {}).get("teamName", "")
+            dt = m.get("matchDateTime", "").replace("T", " ")[:16]
+            finished = m.get("matchIsFinished", False)
+            status = "ZAKOŃCZONY" if finished else "NADCHODZĄCY"
+            if t1 and t2:
+                mecze.append({"label": f"[{dt}] {t1} vs {t2} ({status})", "home_raw": t1, "away_raw": t2})
+        return mecze
+    except Exception:
+        return []
 
 
 def pobierz_baze_csv(progress_callback=None):
@@ -170,11 +314,26 @@ df_liga = df[df["League"] == wybrana_liga].copy()
 druzyny = sorted(df_liga["HomeTeam"].dropna().unique())
 sedziowie = sorted(df_liga["Referee"].dropna().unique())
 
+idx_gosp = 0
+idx_gosc = min(1, len(druzyny) - 1)
+
+if wybrana_liga in OPENLIGA_MAP:
+    mecze_kolejki = pobierz_kolejke_openligadb(OPENLIGA_MAP[wybrana_liga])
+    if mecze_kolejki:
+        wybrany_mecz_label = st.selectbox("📅 Mecz z aktualnej kolejki (OpenLigaDB)", [m["label"] for m in mecze_kolejki])
+        wybrany_obj = next(m for m in mecze_kolejki if m["label"] == wybrany_mecz_label)
+        dop_h = dopasuj_nazwe_druzyny(wybrany_obj["home_raw"], druzyny)
+        dop_a = dopasuj_nazwe_druzyny(wybrany_obj["away_raw"], druzyny)
+        if dop_h in druzyny:
+            idx_gosp = druzyny.index(dop_h)
+        if dop_a in druzyny:
+            idx_gosc = druzyny.index(dop_a)
+
 c1, c2, c3 = st.columns(3)
 with c1:
-    gosp = st.selectbox("Gospodarze", druzyny, index=0)
+    gosp = st.selectbox("Gospodarze", druzyny, index=idx_gosp)
 with c2:
-    gosc = st.selectbox("Goście", druzyny, index=min(1, len(druzyny) - 1))
+    gosc = st.selectbox("Goście", druzyny, index=idx_gosc)
 with c3:
     sedzia = st.selectbox("Sędzia spotkania", sedziowie)
 
