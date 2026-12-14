@@ -1,31 +1,10 @@
 import streamlit as st
 import pandas as pd
-from data_engine import (
-    pobierz_baze_csv,
-    wczytaj_baze,
-    profil_sedziego,
-    profil_druzyny,
-    CSV_CACHE_FILE,
-)
+from data_engine import pobierz_baze_csv, wczytaj_baze, profil_sedziego, profil_druzyny, CSV_CACHE_FILE
 
-st.set_page_config(
-    page_title="Cards & Fouls Live Analyzer",
-    page_icon="🟨",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
+st.set_page_config(page_title="Cards & Fouls Live Analyzer", page_icon="🟨", layout="wide", initial_sidebar_state="collapsed")
 
-CSS_STYLE = (
-    "<style>"
-    ".stApp { background-color: #0b1120; color: #f1f5f9; }"
-    ".sofa-card { background-color: #162032; border: 1px solid #26354d; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }"
-    ".sofa-header { font-size: 13px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 6px; }"
-    ".sofa-match-title { font-size: 20px; font-weight: 700; color: #ffffff; margin-bottom: 4px; }"
-    ".badge-green { background-color: #065f46; color: #6ee7b7; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }"
-    ".badge-yellow { background-color: #78350f; color: #fcd34d; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }"
-    ".badge-red { background-color: #7f1d1d; color: #fca5a5; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }"
-    "</style>"
-)
+CSS_STYLE = "<style>.stApp { background-color: #0b1120; color: #f1f5f9; } .sofa-card { background-color: #162032; border: 1px solid #26354d; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; } .sofa-header { font-size: 13px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 6px; } .sofa-match-title { font-size: 20px; font-weight: 700; color: #ffffff; margin-bottom: 4px; } .badge-green { background-color: #065f46; color: #6ee7b7; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; } .badge-yellow { background-color: #78350f; color: #fcd34d; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; } .badge-red { background-color: #7f1d1d; color: #fca5a5; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }</style>"
 st.markdown(CSS_STYLE, unsafe_allow_html=True)
 
 col_logo, col_btn = st.columns([3, 1])
@@ -35,11 +14,9 @@ with col_btn:
     if st.button("🔄 Aktualizuj CSV (5 lat)", use_container_width=True):
         bar = st.progress(0)
         status_txt = st.empty()
-
         def update_ui(pct, text):
             bar.progress(pct)
             status_txt.caption(text)
-
         pobierz_baze_csv(progress_callback=update_ui)
         bar.empty()
         status_txt.empty()
@@ -48,12 +25,7 @@ with col_btn:
 df = wczytaj_baze()
 
 if df.empty:
-    empty_html = (
-        '<div class="sofa-card">'
-        '<div class="sofa-match-title">Brak lokalnej bazy CSV</div>'
-        '<div style="color:#94a3b8;">Kliknij przycisk <b>„Aktualizuj CSV (5 lat)”</b> powyżej, aby pobrać dane o kartkach, faulach i sędziach z ostatnich 5 sezonów.</div>'
-        '</div>'
-    )
+    empty_html = '<div class="sofa-card"><div class="sofa-match-title">Brak lokalnej bazy CSV</div><div style="color:#94a3b8;">Kliknij przycisk <b>„Aktualizuj CSV (5 lat)”</b> powyżej, aby pobrać dane o kartkach, faulach i sędziach z ostatnich 5 sezonów.</div></div>'
     st.markdown(empty_html, unsafe_allow_html=True)
     st.stop()
 
@@ -84,21 +56,10 @@ elif fc_val <= 6.8:
 else:
     ref_badge = f'<span class="badge-red">POBŁAŻLIWY (F/C: {fc_val})</span>'
 
-card_html = (
-    f'<div class="sofa-card">'
-    f'<div class="sofa-header">{wybrana_liga} • Analiza z CSV (5 sezonów)</div>'
-    f'<div class="sofa-match-title">{gosp} vs {gosc}</div>'
-    f'<div style="margin-top:6px;">👨‍⚖️ Sędzia: <b>{sedzia}</b> &nbsp; {ref_badge}</div>'
-    f'</div>'
-)
+card_html = f'<div class="sofa-card"><div class="sofa-header">{wybrana_liga} • Analiza z CSV (5 sezonów)</div><div class="sofa-match-title">{gosp} vs {gosc}</div><div style="margin-top:6px;">👨‍⚖️ Sędzia: <b>{sedzia}</b> &nbsp; {ref_badge}</div></div>'
 st.markdown(card_html, unsafe_allow_html=True)
 
-tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs([
-    "👨‍⚖️ Sędzia (S3)",
-    "👟 Drużyny & Faule (S4)",
-    "⚔️ Head-to-Head (S2)",
-    "📥 Eksport CSV"
-])
+tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs(["👨‍⚖️ Sędzia (S3)", "👟 Drużyny & Faule (S4)", "⚔️ Head-to-Head (S2)", "📥 Eksport CSV"])
 
 with tab_ref:
     if p_ref:
@@ -108,18 +69,12 @@ with tab_ref:
         m3.metric("Over 3.5 YC", f"{p_ref['over_3_5']}%")
         m4.metric("Over 4.5 YC", f"{p_ref['over_4_5']}%")
 
-        st.caption(
-            f"Rozkład kartek arbitra: Gospodarze śr. **{p_ref['sr_yc_gosp']} YC** vs Goście śr. **{p_ref['sr_yc_gosc']} YC** | "
-            f"Ostatnie 5 meczów (YC): **{p_ref['ostatnie_5_yc']}**"
-        )
+        st.caption(f"Rozkład kartek arbitra: Gospodarze śr. **{p_ref['sr_yc_gosp']} YC** vs Goście śr. **{p_ref['sr_yc_gosc']} YC** | Ostatnie 5 meczów (YC): **{p_ref['ostatnie_5_yc']}**")
 
         sub_ref = df_liga[df_liga["Referee"] == sedzia]
         m_gosp_ref = sub_ref[(sub_ref["HomeTeam"] == gosp) | (sub_ref["AwayTeam"] == gosp)]
         m_gosc_ref = sub_ref[(sub_ref["HomeTeam"] == gosc) | (sub_ref["AwayTeam"] == gosc)]
-        m_h2h_ref = sub_ref[
-            ((sub_ref["HomeTeam"] == gosp) & (sub_ref["AwayTeam"] == gosc)) |
-            ((sub_ref["HomeTeam"] == gosc) & (sub_ref["AwayTeam"] == gosp))
-        ]
+        m_h2h_ref = sub_ref[((sub_ref["HomeTeam"] == gosp) & (sub_ref["AwayTeam"] == gosc)) | ((sub_ref["HomeTeam"] == gosc) & (sub_ref["AwayTeam"] == gosp))]
 
         ca, cb, cc = st.columns(3)
         ca.metric(f"S3A: {gosp} z tym sędzią", f"{m_gosp_ref['Total_YC'].mean():.2f} YC" if len(m_gosp_ref) else "Brak", f"Próba: {len(m_gosp_ref)}")
@@ -149,11 +104,7 @@ with tab_teams:
             st.dataframe(p_gosc["tabela_ostatnie"], use_container_width=True, hide_index=True)
 
 with tab_h2h:
-    h2h = df_liga[
-        ((df_liga["HomeTeam"] == gosp) & (df_liga["AwayTeam"] == gosc)) |
-        ((df_liga["HomeTeam"] == gosc) & (df_liga["AwayTeam"] == gosp))
-    ].copy()
-
+    h2h = df_liga[((df_liga["HomeTeam"] == gosp) & (df_liga["AwayTeam"] == gosc)) | ((df_liga["HomeTeam"] == gosc) & (df_liga["AwayTeam"] == gosp))].copy()
     if h2h.empty:
         st.warning("Brak bezpośrednich spotkań H2H w ostatnich 5 sezonach (PRÓBKA ZBYT MAŁA).")
     else:
@@ -162,19 +113,9 @@ with tab_h2h:
         h2.metric("Śr. YC łącznie", f"{h2h['Total_YC'].mean():.2f}")
         h3.metric("Śr. Fauli łącznie", f"{h2h['Total_Fouls'].mean():.1f}")
         h4.metric("Over 3.5 / 4.5 YC", f"{(h2h['Total_YC'] > 3.5).mean()*100:.0f}% / {(h2h['Total_YC'] > 4.5).mean()*100:.0f}%")
-
-        st.dataframe(
-            h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "Referee", "HF", "AF", "Total_Fouls", "HY", "AY", "Total_YC", "Total_RC"]],
-            use_container_width=True,
-            hide_index=True,
-        )
+        st.dataframe(h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "Referee", "HF", "AF", "Total_Fouls", "HY", "AY", "Total_YC", "Total_RC"]], use_container_width=True, hide_index=True)
 
 with tab_csv:
     st.markdown("Pobierz surowy plik CSV z połączonymi 5 sezonami (kartki, faule, sędziowie, kursy) do własnej obróbki:")
     with open(CSV_CACHE_FILE, "rb") as f:
-        st.download_button(
-            label="📥 Pobierz baza_pelna_5lat.csv",
-            data=f,
-            file_name=CSV_CACHE_FILE,
-            mime="text/csv",
-        )
+        st.download_button(label="📥 Pobierz baza_pelna_5lat.csv", data=f, file_name=CSV_CACHE_FILE, mime="text/csv")
