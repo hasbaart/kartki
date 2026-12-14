@@ -173,15 +173,26 @@ def team_stats(dfl, tm, n=10):
 
 def run_ai(key, txt):
     sys_p = "Jesteś Senior Data Scientistem i Analitykiem Value Bettingu. BEZWZGLĘDNY ZAKAZ HALUCYNACJI: korzystaj WYŁĄCZNIE z twardych liczb przekazanych w danych wejściowych; jeśli sekcja ma BRAK DANYCH, nie zgaduj z pamięci, przypisz wagę 0. Wykonaj: 1) PROMPT A (Data Gathering S1-S9 + tabela jakości danych). 2) PROMPT B (Analiza i Werdykt): 4 Prawa (Hitchens, Ockham, Loss Aversion: fractional Kelly 25% max 3% bankrolla, Bandwagon / Owczy Pęd). Wagi bazowe: M1 Sędzia 30%, M2 Taktyka & F/C 20%, M3 Tabela & Cleaning 20%, M4 H2H 15%, M5 Smart Money 15% (BRAK DANYCH = 0, przeskaluj resztę do 100%). BET tylko gdy EV > +5%, pewność WYSOKA/ŚREDNIA w min. 3/5 modułach, M5 != ALARM, max 2 BRAK DANYCH (inaczej NO BET). Zakończ KARTĄ WERDYKTU (MECZ, TYP, KURS, SZANSA %, IMPLIED %, EV %, STAWKA Kelly 25%, PRZYKŁAD 1000 PLN, REKOMENDACJA, PEWNOŚĆ, ARGUMENTY ZA, RYZYKA, PUŁAPKA OWCZEGO PĘDU)."
-    last_err = ""
-    for model in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash-lite"]:
+    modele = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview"]
+    try:
+        d = fetch_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}")
+        wykryte = [m["name"].replace("models/", "") for m in d.get("models", []) if "generateContent" in m.get("supportedGenerationMethods", []) and any(k in m.get("name", "").lower() for k in ["flash", "gemma-3"]) and "tts" not in m.get("name", "").lower() and "image" not in m.get("name", "").lower()]
+        for w in wykryte:
+            if w not in modele:
+                modele.append(w)
+    except Exception:
+        pass
+    bledy = []
+    for model in modele:
         try:
-            req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}", data=json.dumps({"systemInstruction": {"parts": [{"text": sys_p}]}, "contents": [{"parts": [{"text": txt}]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096}}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            u = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            body = {"contents": [{"parts": [{"text": f"INSTRUKCJA:\n{sys_p}\n\nDANE:\n{txt}"}]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096}}
+            req = urllib.request.Request(u, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
             res = json.loads(urllib.request.urlopen(req, timeout=45).read().decode("utf-8"))
             return f"*Model: `{model}`*\n\n" + res["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e:
-            last_err = f"{model}: {e}"
-    raise RuntimeError(f"Błąd modeli ({last_err})")
+            bledy.append(f"{model}: {e}")
+    raise RuntimeError(" | ".join(bledy[:4]))
 
 st.title("🟨 Tactical Cards & Fouls Hub")
 df = pd.read_csv(CSV_FILE) if os.path.exists(CSV_FILE) else pd.DataFrame()
@@ -198,91 +209,4 @@ df["Referee"] = df.get("Referee", pd.Series("Brak w CSV", index=df.index)).filln
 liga = st.selectbox("Liga", sorted(df["League"].dropna().unique()))
 dfl = df[df["League"] == liga].copy()
 teams = sorted(dfl["HomeTeam"].dropna().unique())
-refs_liga = sorted(ref_df[ref_df["League"] == liga]["Referee"].dropna().unique()) if (not ref_df.empty and liga in ref_df["League"].values) else sorted(dfl["Referee"].dropna().unique())
-ig, ia, dt_m, api_ref, api_inj, df_tab = 0, min(1, len(teams) - 1), "Brak z API", "", [], pd.DataFrame()
-
-if liga in ESPN_MAP:
-    ecode = ESPN_MAP[liga]
-    df_tab = get_standings(ecode)
-    fx = get_fixtures(ecode)
-    if fx:
-        w = st.selectbox("📅 Dzisiejsze / nadchodzące mecze (7 dni)", [x["lbl"] for x in fx])
-        obj = next(x for x in fx if x["lbl"] == w)
-        dt_m = obj["dt"]
-        api_ref, api_inj = get_match_details(ecode, obj["id"])
-        dh, da = map_team(obj["h"], teams), map_team(obj["a"], teams)
-        if dh in teams: ig = teams.index(dh)
-        if da in teams: ia = teams.index(da)
-
-c1, c2, c3 = st.columns(3)
-gosp = c1.selectbox("Gospodarze", teams, index=ig)
-gosc = c2.selectbox("Goście", teams, index=ia)
-sedzia = c3.selectbox("Sędzia (z bazy CSV)", refs_liga)
-aktywny_ref = api_ref if api_ref else ("" if sedzia == "Brak w CSV" else sedzia)
-pr = ref_stats(dfl, ref_df, liga, aktywny_ref, gosp, gosc)
-pg, pa = team_stats(dfl, gosp), team_stats(dfl, gosc)
-h2h = dfl[((dfl["HomeTeam"] == gosp) & (dfl["AwayTeam"] == gosc)) | ((dfl["HomeTeam"] == gosc) & (dfl["AwayTeam"] == gosp))].copy()
-
-t_ai, t_tab, t_ref, t_tm, t_h2h, t_csv = st.tabs(["🧠 Analiza AI", "🏆 Tabela (S6)", "👨‍⚖️ Sędzia (S3)", "👟 Drużyny (S4)", "⚔️ H2H (S2)", "📥 Bazy CSV"])
-
-with t_ai:
-    a1, a2, a3 = st.columns(3)
-    typ = a1.text_input("Badany typ", "Over 4.5 YC")
-    kurs = a2.number_input("Kurs", 1.01, 50.0, 1.95, 0.05)
-    s_man = a3.text_input("Sędzia", aktywny_ref)
-    if st.button("🚀 Uruchom Prompt A + B (suche dane CSV + API)", type="primary", use_container_width=True):
-        key = st.secrets.get("GEMINI_API_KEY", "")
-        if not key: st.error("Brak GEMINI_API_KEY w Secrets!")
-        else:
-            with st.spinner("Analiza twardych danych..."):
-                pr_f = ref_stats(dfl, ref_df, liga, s_man, gosp, gosc) if s_man else {}
-                hl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}+{r['AY']}={r['Total_YC']} F:{r['HF']}+{r['AF']}" for _, r in h2h.head(10).iterrows()]) or "BRAK DANYCH"
-                gl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pg["tab"].head(5).iterrows()]) if pg else "BRAK"
-                al = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pa["tab"].head(5).iterrows()]) if pa else "BRAK"
-                pkt = f"MECZ: {gosp} vs {gosc} | {liga} | {dt_m} | Sędzia: {s_man or 'BRAK DANYCH'} | Typ: {typ} @ {kurs}\nS2 H2H ({len(h2h)}):\n{hl}\nS3 TWARDE DANE SĘDZIEGO Z CSV: {pr_f or 'BRAK DANYCH W CSV (WAGA M1 = 0)'}\nS4 {gosp}: YC={pg.get('yc')}/{pg.get('ycm')}, F={pg.get('fp')}/{pg.get('fw')}, FC={pg.get('fc')}\n{gl}\nS4 {gosc}: YC={pa.get('yc')}/{pa.get('ycm')}, F={pa.get('fp')}/{pa.get('fw')}, FC={pa.get('fc')}\n{al}\nS6 TABELA:\n{df_tab.to_string(index=False) if not df_tab.empty else 'BRAK DANYCH'}\nS7 ABSENCJE: {', '.join(api_inj) if api_inj else 'BRAK DANYCH'}\nS1/S5/S8/S9: BRAK DANYCH"
-                try: st.markdown(run_ai(key, pkt))
-                except Exception as e: st.error(f"Błąd API: {e}")
-
-with t_tab:
-    if df_tab.empty: st.warning("Brak tabeli z API.")
-    else: st.dataframe(df_tab, use_container_width=True, hide_index=True)
-
-with t_ref:
-    if not pr: st.warning("Brak danych tego sędziego w CSV. Zaktualizuj bazę sędziów w zakładce **📥 Bazy CSV**.")
-    else:
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Śr. YC", pr["yc"], f"Mecze: {pr['m']}"); m2.metric("Śr. Fauli", pr["f"], f"F/C: {pr['fc']}")
-        m3.metric("Over 3.5 / 4.5", f"{pr['o35']}% / {pr['o45']}%"); m4.metric("S3A / S3B", f"{pr['s3a']} | {pr['s3b']}")
-        st.caption(f"Gosp: {pr['yh']} YC | Goście: {pr['ya']} YC | Ost. 5: {pr['last5']}")
-
-with t_tm:
-    ch, ca = st.columns(2)
-    with ch:
-        st.subheader(f"🏠 {gosp}")
-        if pg: st.metric("YC własne / mecz | F/C", f"{pg['yc']} / {pg['ycm']} | {pg['fc']}"); st.dataframe(pg["tab"], use_container_width=True, hide_index=True)
-    with ca:
-        st.subheader(f"✈️ {gosc}")
-        if pa: st.metric("YC własne / mecz | F/C", f"{pa['yc']} / {pa['ycm']} | {pa['fc']}"); st.dataframe(pa["tab"], use_container_width=True, hide_index=True)
-
-with t_h2h:
-    if h2h.empty: st.warning("Brak H2H w bazie 5 lat.")
-    else: st.dataframe(h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HF", "AF", "HY", "AY", "Total_YC"]], use_container_width=True, hide_index=True)
-
-with t_csv:
-    st.subheader("Aktualizacja baz CSV")
-    if liga in ESPN_MAP:
-        c_u1, c_u2 = st.columns(2)
-        if c_u1.button(f"⚡ Update sędziów: {liga} (ost. 14 dni)", use_container_width=True):
-            b, t = st.progress(0), st.empty()
-            ile = update_refs_espn(liga, ESPN_MAP[liga], 14, lambda p, s: (b.progress(p), t.caption(s)))
-            b.empty(); t.empty(); st.success(f"Dopisano {ile} nowych meczów!"); st.rerun()
-        if c_u2.button(f"📚 Archiwum sędziów: {liga} (ost. 730 dni)", use_container_width=True):
-            b, t = st.progress(0), st.empty()
-            ile = update_refs_espn(liga, ESPN_MAP[liga], 730, lambda p, s: (b.progress(p), t.caption(s)))
-            b.empty(); t.empty(); st.success(f"Zapisano {ile} meczów do archiwum!"); st.rerun()
-    if os.path.exists(REF_FILE):
-        with open(REF_FILE, "rb") as f: st.download_button("📥 Pobierz baza_sedziowie.csv (wrzuć na GitHub)", f, REF_FILE, "text/csv")
-    if st.button("🔄 Przebuduj bazę meczów (5 lat Football-Data)"):
-        b, t = st.progress(0), st.empty()
-        build_csv(lambda p, s: (b.progress(p), t.caption(s)))
-        b.empty(); t.empty(); st.rerun()
+refs_liga = sorted(ref_df[ref_df["League"] == liga]["Referee"].dropna().unique()) if (not ref_df.empty and liga in ref_df["League"].values) else sorted(dfl["Referee"].dropna().
