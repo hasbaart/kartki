@@ -1,128 +1,112 @@
-import os
+import streamlit as st
 import pandas as pd
-import numpy as np
+from data_engine import pobierz_baze_csv, wczytaj_baze, profil_sedziego, profil_druzyny, CSV_CACHE_FILE
 
-SEASONS = ["2223", "2324", "2425", "2526", "2627"]
+st.set_page_config(page_title="Cards & Fouls Analyzer", page_icon="🟨", layout="wide")
 
-LEAGUES_FD = {
-    "SP1": "Hiszpania - LaLiga",
-    "D1": "Niemcy - Bundesliga",
-    "D2": "Niemcy - 2. Bundesliga",
-    "I1": "Włochy - Serie A",
-    "I2": "Włochy - Serie B",
-    "N1": "Holandia - Eredivisie",
-    "B1": "Belgia - First Division A",
-    "G1": "Grecja - Super League 1",
-    "F1": "Francja - Ligue 1",
-    "T1": "Turcja - Süper Lig",
-    "P1": "Portugalia - Liga Portugal",
-}
+col_logo, col_btn = st.columns([3, 1])
+with col_logo:
+    st.title("🟨 Tactical Cards & Fouls Hub")
+with col_btn:
+    if st.button("🔄 Aktualizuj CSV (5 lat)", use_container_width=True):
+        bar = st.progress(0)
+        status_txt = st.empty()
+        def update_ui(pct, text):
+            bar.progress(pct)
+            status_txt.caption(text)
+        pobierz_baze_csv(progress_callback=update_ui)
+        bar.empty()
+        status_txt.empty()
+        st.rerun()
 
-CSV_CACHE_FILE = "baza_pelna_5lat.csv"
+df = wczytaj_baze()
 
+if df.empty:
+    st.info("Brak lokalnej bazy CSV. Kliknij przycisk **„🔄 Aktualizuj CSV (5 lat)”** powyżej, aby pobrać dane z ostatnich 5 sezonów.")
+    st.stop()
 
-def pobierz_baze_csv(progress_callback=None):
-    frames = []
-    total = len(LEAGUES_FD) * len(SEASONS)
-    step = 0
-    cols_check = ["Date", "Time", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "Referee", "HF", "AF", "HY", "AY", "HR", "AR", "B365H", "B365D", "B365A", "PSH", "PSD", "PSA"]
+st.subheader("1. Wybierz rozgrywki i zestawienie meczu")
+wybrana_liga = st.selectbox("Liga", sorted(df["League"].dropna().unique()))
+df_liga = df[df["League"] == wybrana_liga].copy()
 
-    for code, league_name in LEAGUES_FD.items():
-        for season in SEASONS:
-            step += 1
-            if progress_callback:
-                progress_callback(step / total, f"Pobieranie: {league_name} ({season})")
-            url = f"https://www.football-data.co.uk/mmz4281/{season}/{code}.csv"
-            try:
-                df = pd.read_csv(url, encoding="latin1")
-                wanted = [c for c in cols_check if c in df.columns]
-                df = df[wanted].copy()
-                df["League"] = league_name
-                df["Season"] = season
-                frames.append(df)
-            except Exception:
-                continue
+druzyny = sorted(df_liga["HomeTeam"].dropna().unique())
+sedziowie = sorted(df_liga["Referee"].dropna().unique())
 
-    if not frames:
-        return pd.DataFrame()
+c1, c2, c3 = st.columns(3)
+with c1:
+    gosp = st.selectbox("Gospodarze", druzyny, index=0)
+with c2:
+    gosc = st.selectbox("Goście", druzyny, index=min(1, len(druzyny) - 1))
+with c3:
+    sedzia = st.selectbox("Sędzia spotkania", sedziowie)
 
-    full_df = pd.concat(frames, ignore_index=True)
+p_ref = profil_sedziego(df_liga, sedzia)
+p_gosp = profil_druzyny(df_liga, gosp, ile_ostatnich=10)
+p_gosc = profil_druzyny(df_liga, gosc, ile_ostatnich=10)
 
-    for col in ["FTHG", "FTAG", "HF", "AF", "HY", "AY", "HR", "AR"]:
-        if col in full_df.columns:
-            full_df[col] = pd.to_numeric(full_df[col], errors="coerce")
+fc_val = p_ref.get("fc_ratio", 0)
+if fc_val > 0 and fc_val < 5.0:
+    st.success(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (RYGORYSTYCZNY, F/C: {fc_val})")
+elif fc_val <= 6.8:
+    st.warning(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (ŚREDNI, F/C: {fc_val})")
+else:
+    st.error(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (POBŁAŻLIWY, F/C: {fc_val})")
 
-    full_df["Total_Fouls"] = full_df["HF"] + full_df["AF"]
-    full_df["Total_YC"] = full_df["HY"] + full_df["AY"]
-    full_df["Total_RC"] = full_df["HR"] + full_df["AR"]
-    full_df["Match_FC_Ratio"] = np.where(full_df["Total_YC"] > 0, (full_df["Total_Fouls"] / full_df["Total_YC"]).round(2), np.nan)
+tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs(["👨‍⚖️ Sędzia (S3)", "👟 Drużyny & Faule (S4)", "⚔️ Head-to-Head (S2)", "📥 Eksport CSV"])
 
-    full_df["ParsedDate"] = pd.to_datetime(full_df["Date"], dayfirst=True, errors="coerce")
-    full_df = full_df.sort_values(by="ParsedDate", ascending=False).drop(columns=["ParsedDate"])
+with tab_ref:
+    if p_ref:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Śr. Żółtych (YC)", f"{p_ref['sr_yc']}", f"Mecze: {p_ref['mecze']}")
+        m2.metric("Śr. Fauli / mecz", f"{p_ref['sr_fauli']}", f"F/C: {p_ref['fc_ratio']}")
+        m3.metric("Over 3.5 YC", f"{p_ref['over_3_5']}%")
+        m4.metric("Over 4.5 YC", f"{p_ref['over_4_5']}%")
 
-    full_df.to_csv(CSV_CACHE_FILE, index=False, encoding="utf-8-sig")
-    return full_df
+        st.caption(f"Rozkład kartek: Gospodarze śr. **{p_ref['sr_yc_gosp']} YC** vs Goście śr. **{p_ref['sr_yc_gosc']} YC** | Ostatnie 5 meczów (YC): **{p_ref['ostatnie_5_yc']}**")
 
+        sub_ref = df_liga[df_liga["Referee"] == sedzia]
+        m_gosp_ref = sub_ref[(sub_ref["HomeTeam"] == gosp) | (sub_ref["AwayTeam"] == gosp)]
+        m_gosc_ref = sub_ref[(sub_ref["HomeTeam"] == gosc) | (sub_ref["AwayTeam"] == gosc)]
+        m_h2h_ref = sub_ref[((sub_ref["HomeTeam"] == gosp) & (sub_ref["AwayTeam"] == gosc)) | ((sub_ref["HomeTeam"] == gosc) & (sub_ref["AwayTeam"] == gosp))]
 
-def wczytaj_baze():
-    if os.path.exists(CSV_CACHE_FILE):
-        return pd.read_csv(CSV_CACHE_FILE)
-    return pd.DataFrame()
+        ca, cb, cc = st.columns(3)
+        ca.metric(f"S3A: {gosp} z arbitrem", f"{m_gosp_ref['Total_YC'].mean():.2f} YC" if len(m_gosp_ref) else "Brak", f"Próba: {len(m_gosp_ref)}")
+        cb.metric(f"S3B: {gosc} z arbitrem", f"{m_gosc_ref['Total_YC'].mean():.2f} YC" if len(m_gosc_ref) else "Brak", f"Próba: {len(m_gosc_ref)}")
+        cc.metric("S3C: H2H z arbitrem", f"{m_h2h_ref['Total_YC'].mean():.2f} YC" if len(m_h2h_ref) else "Brak", f"Próba: {len(m_h2h_ref)}")
 
+        if not m_h2h_ref.empty:
+            st.dataframe(m_h2h_ref[["Date", "HomeTeam", "AwayTeam", "HF", "AF", "HY", "AY", "Total_YC", "Total_RC"]], use_container_width=True, hide_index=True)
 
-def profil_sedziego(df_liga, sedzia):
-    sub = df_liga[df_liga["Referee"] == sedzia].dropna(subset=["Total_YC"])
-    if sub.empty:
-        return {}
-    sr_yc = sub["Total_YC"].mean()
-    sr_f = sub["Total_Fouls"].mean()
-    return {
-        "mecze": len(sub),
-        "sr_yc": round(sr_yc, 2),
-        "sr_yc_gosp": round(sub["HY"].mean(), 2),
-        "sr_yc_gosc": round(sub["AY"].mean(), 2),
-        "sr_rc": round(sub["Total_RC"].mean(), 2),
-        "sr_fauli": round(sr_f, 1) if pd.notna(sr_f) else 0.0,
-        "fc_ratio": round(sr_f / sr_yc, 2) if (pd.notna(sr_f) and sr_yc > 0) else 0.0,
-        "over_3_5": round((sub["Total_YC"] > 3.5).mean() * 100, 1),
-        "over_4_5": round((sub["Total_YC"] > 4.5).mean() * 100, 1),
-        "ostatnie_5_yc": sub["Total_YC"].head(5).astype(int).tolist(),
-    }
+with tab_teams:
+    col_h, col_a = st.columns(2)
+    with col_h:
+        st.subheader(f"🏠 {gosp} (ost. {p_gosp.get('probka', 0)} m.)")
+        if p_gosp:
+            st.metric("Śr. YC własne / w meczu", f"{p_gosp['sr_yc_wlasne']} / {p_gosp['sr_yc_mecz']}")
+            st.metric("Faule popełnione / wymuszone", f"{p_gosp['sr_faule_popelnione']} / {p_gosp['sr_faule_wymuszone']}")
+            st.metric("Współczynnik F/C", f"{p_gosp['fc_druzyny']}")
+            st.dataframe(p_gosp["tabela_ostatnie"], use_container_width=True, hide_index=True)
 
+    with col_a:
+        st.subheader(f"✈️ {gosc} (ost. {p_gosc.get('probka', 0)} m.)")
+        if p_gosc:
+            st.metric("Śr. YC własne / w meczu", f"{p_gosc['sr_yc_wlasne']} / {p_gosc['sr_yc_mecz']}")
+            st.metric("Faule popełnione / wymuszone", f"{p_gosc['sr_faule_popelnione']} / {p_gosc['sr_faule_wymuszone']}")
+            st.metric("Współczynnik F/C", f"{p_gosc['fc_druzyny']}")
+            st.dataframe(p_gosc["tabela_ostatnie"], use_container_width=True, hide_index=True)
 
-def profil_druzyny(df_liga, druzyna, ile_ostatnich=10):
-    mecze = df_liga[(df_liga["HomeTeam"] == druzyna) | (df_liga["AwayTeam"] == druzyna)].head(ile_ostatnich)
-    if mecze.empty:
-        return {}
+with tab_h2h:
+    h2h = df_liga[((df_liga["HomeTeam"] == gosp) & (df_liga["AwayTeam"] == gosc)) | ((df_liga["HomeTeam"] == gosc) & (df_liga["AwayTeam"] == gosp))].copy()
+    if h2h.empty:
+        st.warning("Brak bezpośrednich spotkań H2H w ostatnich 5 sezonach (PRÓBKA ZBYT MAŁA).")
+    else:
+        h1, h2, h3, h4 = st.columns(4)
+        h1.metric("Mecze H2H (5 lat)", len(h2h))
+        h2.metric("Śr. YC łącznie", f"{h2h['Total_YC'].mean():.2f}")
+        h3.metric("Śr. Fauli łącznie", f"{h2h['Total_Fouls'].mean():.1f}")
+        h4.metric("Over 3.5 / 4.5 YC", f"{(h2h['Total_YC'] > 3.5).mean()*100:.0f}% / {(h2h['Total_YC'] > 4.5).mean()*100:.0f}%")
+        st.dataframe(h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "Referee", "HF", "AF", "Total_Fouls", "HY", "AY", "Total_YC", "Total_RC"]], use_container_width=True, hide_index=True)
 
-    yc_wlasne, yc_rywala, f_wlasne, f_rywala = [], [], [], []
-    for _, row in mecze.iterrows():
-        if row["HomeTeam"] == druzyna:
-            yc_wlasne.append(row["HY"])
-            yc_rywala.append(row["AY"])
-            f_wlasne.append(row["HF"])
-            f_rywala.append(row["AF"])
-        else:
-            yc_wlasne.append(row["AY"])
-            yc_rywala.append(row["HY"])
-            f_wlasne.append(row["AF"])
-            f_rywala.append(row["HF"])
-
-    s_yc = pd.Series(yc_wlasne).dropna()
-    s_yc_opp = pd.Series(yc_rywala).dropna()
-    s_f = pd.Series(f_wlasne).dropna()
-    s_f_opp = pd.Series(f_rywala).dropna()
-
-    sr_yc = s_yc.mean() if not s_yc.empty else 0.0
-    sr_f = s_f.mean() if not s_f.empty else 0.0
-
-    return {
-        "probka": len(mecze),
-        "sr_yc_wlasne": round(sr_yc, 2),
-        "sr_yc_rywala": round(s_yc_opp.mean(), 2) if not s_yc_opp.empty else 0.0,
-        "sr_yc_mecz": round((s_yc + s_yc_opp).mean(), 2) if not s_yc.empty else 0.0,
-        "sr_faule_popelnione": round(sr_f, 1),
-        "sr_faule_wymuszone": round(s_f_opp.mean(), 1) if not s_f_opp.empty else 0.0,
-        "fc_druzyny": round(sr_f / sr_yc, 2) if sr_yc > 0 else 0.0,
-        "tabela_ostatnie": mecze[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HF", "AF", "HY", "AY", "Total_YC", "Referee"]],
-    }
+with tab_csv:
+    with open(CSV_CACHE_FILE, "rb") as f:
+        st.download_button("📥 Pobierz baza_pelna_5lat.csv", data=f, file_name=CSV_CACHE_FILE, mime="text/csv")
