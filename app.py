@@ -20,11 +20,9 @@ ID_TO_NAME = {
     140: "Hiszpania - LaLiga", 141: "Hiszpania - LaLiga 2",
     135: "Włochy - Serie A", 136: "Włochy - Serie B",
     39: "Anglia - Premier League", 40: "Anglia - Championship", 41: "Anglia - League One",
-    61: "Francja - Ligue 1",
-    88: "Holandia - Eredivisie",
+    61: "Francja - Ligue 1", 88: "Holandia - Eredivisie",
     144: "Belgia - First Division A", 94: "Portugalia - Liga Portugal",
-    203: "Turcja - Süper Lig",
-    218: "Austria - Bundesliga", 207: "Szwajcaria - Super League",
+    203: "Turcja - Süper Lig", 218: "Austria - Bundesliga", 207: "Szwajcaria - Super League",
     345: "Czechy - Chance Liga", 179: "Szkocja - Premiership",
     119: "Dania - Superliga", 113: "Szwecja - Allsvenskan", 103: "Norwegia - Eliteserien",
     71: "Brazylia - Serie A", 128: "Argentyna - Liga Profesional", 253: "USA - MLS",
@@ -40,6 +38,10 @@ RYNKI_KARTKI = [
     "Gospodarze: Over 2.5 YC", "Goście: Over 1.5 YC", "Goście: Over 2.5 YC",
     "Czerwona kartka w meczu: TAK", "Inny / Własny rynek",
 ]
+
+def safe_read(p):
+    try: return pd.read_csv(p) if os.path.exists(p) else pd.DataFrame()
+    except Exception: return pd.DataFrame()
 
 def map_tm(api_n, tms):
     if not tms: return api_n
@@ -58,10 +60,9 @@ def fjson(u, key=""):
     return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=25).read().decode("utf-8"))
 
 def pobierz_mecze_dnia(date_str, key, force=False):
-    if not force and os.path.exists(TODAY_F):
-        df_t = pd.read_csv(TODAY_F)
-        if not df_t.empty and str(df_t["QueryDate"].iloc[0]) == date_str:
-            return df_t
+    if not force:
+        df_t = safe_read(TODAY_F)
+        if not df_t.empty and str(df_t["QueryDate"].iloc[0]) == date_str: return df_t
     if not key:
         st.error("Brak klucza API_FOOTBALL_KEY w Streamlit Secrets!")
         return pd.DataFrame()
@@ -105,7 +106,7 @@ def get_tab_apifb(lid, key):
 
 def fetch_apifb_league_history(lname, lid, key, seasons=(2025, 2026), max_stats_req=20, cb=None):
     if not key or not lid: return 0
-    ex = pd.read_csv(API_CACHE_F) if os.path.exists(API_CACHE_F) else pd.DataFrame()
+    ex = safe_read(API_CACHE_F)
     done_stats = set(ex[ex["HasStats"] == 1]["EventID"].astype(str)) if (not ex.empty and "HasStats" in ex.columns) else set()
     all_fx = []
     for sz in seasons:
@@ -137,7 +138,7 @@ def fetch_apifb_league_history(lname, lid, key, seasons=(2025, 2026), max_stats_
     return len(need)
 def sync_refs_fd(lname, lid, dfl, key, seasons=(2022, 2023, 2024, 2025, 2026)):
     if not key: return 0
-    ex = pd.read_csv(REF_F) if os.path.exists(REF_F) else pd.DataFrame()
+    ex = safe_read(REF_F)
     tms_csv = sorted(dfl["HomeTeam"].dropna().unique())
     dfl_c = dfl.copy()
     dfl_c["DT"] = pd.to_datetime(dfl_c["Date"], dayfirst=True, errors="coerce").dt.strftime("%Y-%m-%d")
@@ -252,16 +253,7 @@ def run_ai(key, txt):
 
 st.title("🟨 Polowanie na kartki")
 apifb_key = st.secrets.get("API_FOOTBALL_KEY", "")
-
-def safe_read(path):
-    try:
-        return pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
-    except Exception:
-        return pd.DataFrame()
-
-df_fd = safe_read(CSV_F)
-df_api = safe_read(API_CACHE_F)
-rdf = safe_read(REF_F)
+df_fd, df_api, rdf = safe_read(CSV_F), safe_read(API_CACHE_F), safe_read(REF_F)
 
 if df_fd.empty:
     if st.button("🔄 Pobierz bazę bazową CSV (12 lig, 5 lat)", type="primary"):
@@ -276,80 +268,58 @@ if "sel_match" not in st.session_state: st.session_state.sel_match = None
 if st.session_state.view == "ref" and st.session_state.sel_match is not None:
     sm = st.session_state.sel_match
     if st.button("← Wróć"):
-        st.session_state.view = sm.get("back", "feed")
-        st.rerun()
+        st.session_state.view = sm.get("back", "feed"); st.rerun()
     liga, gosp, gosc, ref = sm["liga"], sm["gosp"], sm["gosc"], sm["ref"]
     dfl = df_fd[df_fd["League"] == liga].copy() if liga in FD_LEAGUES else (df_api[df_api["League"] == liga].copy() if (not df_api.empty and liga in df_api["League"].values) else pd.DataFrame())
     pr = r_stats(dfl, rdf, liga, ref, gosp, gosc) if (ref and not dfl.empty) else {}
-
     st.header(f"👨‍⚖️ {ref or 'Nieznany sędzia'}")
     st.caption(f"⚽ {liga} • Przegląd (dane do 5 lat)")
-    if not pr:
-        st.warning("Brak danych historycznych dla tego sędziego w bazie CSV.")
+    if not pr: st.warning("Brak danych historycznych dla tego sędziego w bazie CSV.")
     else:
         with st.container(border=True):
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Mecze", pr["m"])
-            c2.metric("🟨 Żółte", pr["yc_sum"])
-            c3.metric("🟥 Czerwone", pr["rc_sum"])
-            c4.metric("F/C Ratio", pr["fc"])
-
+            c1.metric("Mecze", pr["m"]); c2.metric("🟨 Żółte", pr["yc_sum"]); c3.metric("🟥 Czerwone", pr["rc_sum"]); c4.metric("F/C Ratio", pr["fc"])
         with st.container(border=True):
             ca, cb = st.columns(2)
-            dyc = round(pr["yc"] - pr["lg_yc"], 2)
-            df_diff = round(pr["f"] - pr["lg_f"], 1)
-            ca.metric("🟨 Żółte kartki / mecz", f"{pr['yc']} / mecz", f"{dyc:+} vs śr. ligi ({pr['lg_yc']})")
-            cb.metric("🦵 Faule / mecz", f"{pr['f']} / mecz", f"{df_diff:+} vs śr. ligi ({pr['lg_f']})")
-
+            ca.metric("🟨 Żółte kartki / mecz", f"{pr['yc']} / mecz", f"{round(pr['yc']-pr['lg_yc'],2):+} vs śr. ligi ({pr['lg_yc']})")
+            cb.metric("🦵 Faule / mecz", f"{pr['f']} / mecz", f"{round(pr['f']-pr['lg_f'],1):+} vs śr. ligi ({pr['lg_f']})")
         if not pr["df_both"].empty:
             st.subheader(f"⚔️ Mecze {gosp} vs {gosc} z tym sędzią ({len(pr['df_both'])})")
             st.dataframe(pr["df_both"], use_container_width=True, hide_index=True)
-
         st.subheader(f"🏠 Mecze {gosp} z tym sędzią (do 5 lat)")
         if pr["df_h"].empty: st.caption("Brak meczów tej drużyny z tym sędzią w bazie.")
         else:
             st.caption(f"Średnia żółtych kartek w tych meczach: **{pr['s3a']}**")
             st.dataframe(pr["df_h"], use_container_width=True, hide_index=True)
-
         st.subheader(f"✈️ Mecze {gosc} z tym sędzią (do 5 lat)")
         if pr["df_a"].empty: st.caption("Brak meczów tej drużyny z tym sędzią w bazie.")
         else:
             st.caption(f"Średnia żółtych kartek w tych meczach: **{pr['s3b']}**")
             st.dataframe(pr["df_a"], use_container_width=True, hide_index=True)
-
         st.subheader("📋 Ostatnie mecze sędziego ogółem")
         st.dataframe(pr["df_all"].head(15), use_container_width=True, hide_index=True)
 
 elif st.session_state.view == "match" and st.session_state.sel_match is not None:
     sm = st.session_state.sel_match
     if st.button("← Wróć do listy meczów"):
-        st.session_state.view = "feed"
-        st.rerun()
-
+        st.session_state.view = "feed"; st.rerun()
     liga, lid, dtm, gosp, gosc = sm["liga"], sm["lid"], sm["dtm"], sm["gosp"], sm["gosc"]
     dfl = df_fd[df_fd["League"] == liga].copy() if liga in FD_LEAGUES else (df_api[df_api["League"] == liga].copy() if (not df_api.empty and liga in df_api["League"].values) else pd.DataFrame())
     aref = sm.get("ref", "")
-
     st.caption(f"⚽ {liga} • {dtm}")
     st.header(f"{gosp}  vs  {gosc}")
-
     pr_top = r_stats(dfl, rdf, liga, aref, gosp, gosc) if (aref and not dfl.empty) else {}
     with st.container(border=True):
         rs1, rs2 = st.columns([3, 1])
         rs1.markdown(f"**👨‍⚖️ Sędzia:** {aref or 'Nieznany'}" + (f" &nbsp;•&nbsp; śr. **{pr_top['yc']} YC**" if pr_top else ""))
         if aref and rs2.button("Profil sędziego →", key="ref_from_match", use_container_width=True):
-            st.session_state.sel_match["back"] = "match"
-            st.session_state.view = "ref"
-            st.rerun()
-
+            st.session_state.sel_match["back"] = "match"; st.session_state.view = "ref"; st.rerun()
     okno_n = st.radio("Zakres formy zespołów", [5, 10], format_func=lambda x: f"Ostatnie {x} meczów", horizontal=True)
     pg = t_stats(dfl, gosp, okno_n) if not dfl.empty else {}
     pa = t_stats(dfl, gosc, okno_n) if not dfl.empty else {}
     h2h = dfl[((dfl["HomeTeam"] == gosp) & (dfl["AwayTeam"] == gosc)) | ((dfl["HomeTeam"] == gosc) & (dfl["AwayTeam"] == gosp))].copy() if not dfl.empty else pd.DataFrame()
     dtab = get_tab_apifb(lid, apifb_key)
-
     tab_cmp, tab_h2h, tab_ai = st.tabs(["📊 Porównanie zespołów", "⚔️ H2H (S2)", "🧠 Kursy & AI"])
-
     with tab_cmp:
         if pg and pa:
             st.markdown(f"**Ostatnie {okno_n}: {gosp[:3].upper()} {pg['yc']} — {pa['yc']} {gosc[:3].upper()} (śr. żółtych kartek)**")
@@ -366,15 +336,12 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
             st.dataframe(comp_df, use_container_width=True, hide_index=True)
             with st.expander(f"📋 Ostatnie mecze: {gosp}"): st.dataframe(pg["tab"], use_container_width=True, hide_index=True)
             with st.expander(f"📋 Ostatnie mecze: {gosc}"): st.dataframe(pa["tab"], use_container_width=True, hide_index=True)
-        else:
-            st.warning("Brak danych historycznych dla tych drużyn w CSV.")
-
+        else: st.warning("Brak danych historycznych dla tych drużyn w CSV.")
     with tab_h2h:
         if h2h.empty: st.info("Brak bezpośrednich spotkań H2H w bazie.")
         else:
             st.metric("Śr. YC w H2H", f"{h2h['Total_YC'].mean():.2f}", f"Mecze: {len(h2h)}")
             st.dataframe(h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HF", "AF", "HY", "AY", "Total_YC"]], use_container_width=True, hide_index=True)
-
     with tab_ai:
         cb1, cb2 = st.columns([2, 1])
         wyb_rynek = cb1.selectbox("Wybierz rynek / zdarzenie", RYNKI_KARTKI)
@@ -386,40 +353,4 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
             else:
                 with st.spinner("Analiza twardych danych..."):
                     hl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}+{r['AY']}={r['Total_YC']} F:{r['HF']}+{r['AF']}" for _, r in h2h.head(10).iterrows()]) if not h2h.empty else "BRAK DANYCH"
-                    gl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pg["tab"].head(5).iterrows()]) if pg else "BRAK"
-                    al = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pa["tab"].head(5).iterrows()]) if pa else "BRAK"
-                    ref_s = {k: v for k, v in pr_top.items() if not str(k).startswith("df_")} if pr_top else "BRAK DANYCH (M1=0)"
-                    pkt = f"MECZ: {gosp} vs {gosc} | {liga} | {dtm} | Sędzia: {aref or 'BRAK'} | BADANE ZDARZENIE: {typ_final} @ {kurs}\nS2 H2H ({len(h2h)}):\n{hl}\nS3 Ref CSV: {ref_s}\nS4 {gosp}: YC={pg.get('yc')}/{pg.get('ycm')} (O1.5={pg.get('o15')}%), F_pop={pg.get('fp')}, F_wym={pg.get('fw')}, FC_own={pg.get('fc_own')}, FC_opp={pg.get('fc_opp')}\n{gl}\nS4 {gosc}: YC={pa.get('yc')}/{pa.get('ycm')} (O1.5={pa.get('o15')}%), F_pop={pa.get('fp')}, F_wym={pa.get('fw')}, FC_own={pa.get('fc_own')}, FC_opp={pa.get('fc_opp')}\n{al}\nS6 TABELA:\n{dtab.to_string(index=False) if not dtab.empty else 'BRAK'}\nS1/S5/S7/S8/S9: BRAK DANYCH"
-                    try: st.markdown(run_ai(key, pkt))
-                    except Exception as e: st.error(f"Błąd API: {e}")
-
-else:
-    st.markdown("""
-    <style>
-    div[data-testid="stVerticalBlockBorderWrapper"] { padding: 8px 10px !important; margin-bottom: -6px !important; }
-    div[data-testid="stVerticalBlockBorderWrapper"] div[data-testid="stVerticalBlock"] { gap: 0.35rem !important; }
-    div[data-testid="stHorizontalBlock"] { flex-direction: row !important; flex-wrap: nowrap !important; gap: 6px !important; }
-    div[data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; }
-    button[kind="secondary"] { padding: 2px 8px !important; min-height: 32px !important; font-size: 12px !important; }
-    </style>
-    """, unsafe_allow_html=True)
-
-    t_feed, t_data = st.tabs(["📅 Mecze na dziś", "⚙️ Bazy CSV & Inna liga"])
-
-    with t_feed:
-        dzis_str = datetime.now().strftime("%Y-%m-%d")
-        c1, c2 = st.columns([2, 1])
-        tylko_33 = c1.checkbox("Główne ligi", value=True)
-        force_t = c2.button("🔄 Odśwież (1 req)", use_container_width=True)
-
-        df_today = pobierz_mecze_dnia(dzis_str, apifb_key, force=force_t)
-        if df_today.empty:
-            st.info("Kliknij **Odśwież (1 req)**, aby pobrać dzisiejsze mecze.")
-        else:
-            df_show = df_today[df_today["Tracked"] == 1] if tylko_33 else df_today
-            if df_show.empty: df_show = df_today
-            st.caption(f"Data: **{dzis_str}** • Mecze: **{len(df_show)}**")
-
-            for idx, r in df_show.iterrows():
-                lg, lid = r["League"], int(r["LeagueID"])
-                dfl = df_
+                    gl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pg["tab"].head(5).iterrows()]) if
