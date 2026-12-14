@@ -342,15 +342,377 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
         else:
             st.metric("Śr. YC w H2H", f"{h2h['Total_YC'].mean():.2f}", f"Mecze: {len(h2h)}")
             st.dataframe(h2h[["Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HF", "AF", "HY", "AY", "Total_YC"]], use_container_width=True, hide_index=True)
+      with tab_ai:
+        cb1, cb2 = st.columns([2, 1])
+        wyb_rynek = cb1.selectbox("Wybierz rynek / zdarzenie", RYNKI_KARTKI)
+        typ_final = (
+            st.text_input("Nazwa własnego rynku", "Over 4.5 YC")
+            if wyb_rynek == "Inny / Własny rynek"
+            else wyb_rynek
+        )
+        kurs = cb2.number_input("Kurs", 1.01, 50.0, 1.90, 0.05)
+        if st.button("🚀 Policz EV i Werdykt AI", type="primary", use_container_width=True):
+            key = st.secrets.get("GEMINI_API_KEY", "")
+            if not key:
+                st.error("Brak GEMINI_API_KEY w Secrets!")
+            else:
+                with st.spinner("Analiza twardych danych..."):
+                    hl = "BRAK DANYCH"
+                    if not h2h.empty:
+                        hl = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}+{r['AY']}={r['Total_YC']}"
+                            for _, r in h2h.head(10).iterrows()
+                        ])
+                    gl = "BRAK"
+                    if pg:
+                        gl = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
+                            for _, r in pg["tab"].head(5).iterrows()
+                        ])
+                    al = "BRAK"
+                    if pa:
+                        al = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
+                            for _, r in pa["tab"].head(5).iterrows()
+                        ])
+                    ref_s = "BRAK DANYCH (M1=0)"
+                    if pr_top:
+                        ref_s = {
+                            k: v for k, v in pr_top.items()
+                            if not str(k).startswith("df_")
+                        }
+                    tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
+                    pkt = (
+                        f"MECZ: {gosp} vs {gosc} | {liga} | {dtm} | "
+                        f"Sędzia: {aref or 'BRAK'} | ZDARZENIE: {typ_final} @ {kurs}\n"
+                        f"S2 H2H ({len(h2h)}):\n{hl}\n"
+                        f"S3 Ref CSV: {ref_s}\n"
+                        f"S4 {gosp}: YC={pg.get('yc')}/{pg.get('ycm')} "
+                        f"(O1.5={pg.get('o15')}%), F_pop={pg.get('fp')}, "
+                        f"F_wym={pg.get('fw')}, FC_own={pg.get('fc_own')}\n{gl}\n"
+                        f"S4 {gosc}: YC={pa.get('yc')}/{pa.get('ycm')} "
+                        f"(O1.5={pa.get('o15')}%), F_pop={pa.get('fp')}, "
+                        f"F_wym={pa.get('fw')}, FC_own={pa.get('fc_own')}\n{al}\n"
+                        f"S6 TABELA:\n{tab_s}\nS1/S5/S7/S8/S9: BRAK DANYCH"
+                    )
+                    try:
+                        st.markdown(run_ai(key, pkt))
+                    except Exception as e:
+                        st.error(f"Błąd API: {e}")
+
+else:
+    st.markdown(
+        """<style>
+        div[data-testid="stVerticalBlockBorderWrapper"]{padding:8px 10px!important;margin-bottom:-6px!important}
+        div[data-testid="stVerticalBlockBorderWrapper"] div[data-testid="stVerticalBlock"]{gap:.35rem!important}
+        div[data-testid="stHorizontalBlock"]{flex-direction:row!important;flex-wrap:nowrap!important;gap:6px!important}
+        div[data-testid="stHorizontalBlock"]>div{flex:1 1 0%!important;min-width:0!important}
+        button[kind="secondary"]{padding:2px 8px!important;min-height:32px!important;font-size:12px!important}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    t_feed, t_data = st.tabs(["📅 Mecze na dziś", "⚙️ Bazy CSV & Inna liga"])
+
+    with t_feed:
+        dzis_str = datetime.now().strftime("%Y-%m-%d")
+        c1, c2 = st.columns([2, 1])
+        tylko_33 = c1.checkbox("Główne ligi", value=True)
+        force_t = c2.button("🔄 Odśwież (1 req)", use_container_width=True)
+        df_today = pobierz_mecze_dnia(dzis_str, apifb_key, force=force_t)
+        if df_today.empty:
+            st.info("Kliknij **Odśwież (1 req)**, aby pobrać dzisiejsze mecze.")
+        else:
+            df_show = df_today[df_today["Tracked"] == 1] if tylko_33 else df_today
+            if df_show.empty:
+                df_show = df_today
+            st.caption(f"Data: **{dzis_str}** • Mecze: **{len(df_show)}**")
+            for idx, r in df_show.iterrows():
+                lg, lid = r["League"], int(r["LeagueID"])
+                if lg in FD_LEAGUES:
+                    dfl = df_fd[df_fd["League"] == lg]
+                elif not df_api.empty and lg in df_api["League"].values:
+                    dfl = df_api[df_api["League"] == lg]
+                else:
+                    dfl = pd.DataFrame()
+                tms_c = sorted(dfl["HomeTeam"].dropna().unique()) if not dfl.empty else []
+                gh = map_tm(r["HomeTeam"], tms_c) if tms_c else r["HomeTeam"]
+                ga = map_tm(r["AwayTeam"], tms_c) if tms_c else r["AwayTeam"]
+                ref = str(r["Referee"]).strip() if pd.notna(r["Referee"]) else ""
+                pg5 = t_stats(dfl, gh, 5) if not dfl.empty else {}
+                pa5 = t_stats(dfl, ga, 5) if not dfl.empty else {}
+                pr = r_stats(dfl, rdf, lg, ref, gh, ga) if (ref and not dfl.empty) else {}
+                if pg5 and pa5:
+                    s_yc = round(pg5["yc"] + pa5["yc"], 2)
+                    pill_txt = (
+                        f"🟨 Ost. 5: <b>{gh[:3].upper()} {pg5['yc']} — "
+                        f"{pa5['yc']} {ga[:3].upper()}</b> (Σ {s_yc})"
+                    )
+                else:
+                    pill_txt = "🟨 Ost. 5: brak w CSV"
+                with st.container(border=True):
+                    st.markdown(
+                        f"<div style='font-size:11px;color:#9e9e9e;'>{r['Time']} • {lg}</div>"
+                        f"<div style='font-size:15px;font-weight:700;white-space:nowrap;"
+                        f"overflow:hidden;text-overflow:ellipsis;margin:2px 0;'>{gh} vs {ga}</div>"
+                        f"<div style='background:#1e2126;border-radius:6px;padding:4px 8px;"
+                        f"font-size:12px;color:#e0e0e0;margin:2px 0;'>{pill_txt}</div>",
+                        unsafe_allow_html=True,
+                    )
+                    b1, b2 = st.columns(2)
+                    if ref:
+                        lbl = f"👨‍⚖️ {ref} ({pr['yc']} YC)" if pr else f"👨‍⚖️ {ref}"
+                        if b1.button(lbl, key=f"ref_{idx}_{r['EventID']}", use_container_width=True):
+                            st.session_state.sel_match = {
+                                "liga": lg, "lid": lid, "dtm": f"{dzis_str} {r['Time']}",
+                                "gosp": gh, "gosc": ga, "ref": ref, "back": "feed",
+                            }
+                            st.session_state.view = "ref"
+                            st.rerun()
+                    else:
+                        b1.markdown(
+                            "<div style='font-size:11px;color:#777;padding-top:6px;'>"
+                            "👨‍⚖️ Brak sędziego</div>",
+                            unsafe_allow_html=True,
+                        )
+                    if b2.button("📊 Statystyki & AI →", key=f"m_{idx}_{r['EventID']}", use_container_width=True):
+                        st.session_state.sel_match = {
+                            "liga": lg, "lid": lid, "dtm": f"{dzis_str} {r['Time']}",
+                            "gosp": gh, "gosc": ga, "ref": ref,
+                        }
+                        st.session_state.view = "match"
+                        st.rerun()
+
+    with t_data:
+        wyb_l = st.selectbox("Wybierz ligę", sorted(list(NAME_TO_ID.keys())))
+        lid_m = NAME_TO_ID[wyb_l]
+        if wyb_l in FD_LEAGUES:
+            dfl_m = df_fd[df_fd["League"] == wyb_l].copy()
+        elif not df_api.empty and wyb_l in df_api["League"].values:
+            dfl_m = df_api[df_api["League"] == wyb_l].copy()
+        else:
+            dfl_m = pd.DataFrame()
+        if wyb_l in FD_LEAGUES:
+            c_u1, c_u2 = st.columns(2)
+            if c_u1.button("⚡ Update sędziów (2026, 1 req)", use_container_width=True):
+                n = sync_refs_fd(wyb_l, lid_m, dfl_m, apifb_key, (2026,))
+                st.success(f"Zsynchronizowano {n} meczów!")
+                st.rerun()
+            if c_u2.button("📚 Archiwum sędziów (2022-26, 5 req)", use_container_width=True):
+                n = sync_refs_fd(wyb_l, lid_m, dfl_m, apifb_key, (2022, 2023, 2024, 2025, 2026))
+                st.success(f"Zapisano {n} meczów!")
+                st.rerun()
+        else:
+            ile_req = st.slider("Ile ostatnich meczów pobrać (1 req = 1 mecz)", 5, 40, 20)
+            if st.button(f"📥 Pobierz statystyki: {wyb_l}", type="primary", use_container_width=True):
+                b, t = st.progress(0), st.empty()
+                n = fetch_apifb_league_history(
+                    wyb_l, lid_m, apifb_key, (2025, 2026), ile_req,
+                    lambda p, s: (b.progress(p), t.caption(s)),
+                )
+                b.empty()
+                t.empty()
+                st.success(f"Uzupełniono {n} meczów!")
+                st.rerun()
+        st.divider()
+        st.subheader("🔍 Otwórz dowolny mecz ręcznie")
+        tms_m = sorted(dfl_m["HomeTeam"].dropna().unique()) if not dfl_m.empty else ["Brak drużyn"]
+        cm1, cm2 = st.columns(2)
+        gm_h = cm1.selectbox("Gospodarze", tms_m)
+        gm_a = cm2.selectbox("Goście", tms_m, index=min(1, len(tms_m) - 1))
+        if st.button("Otwórz ten mecz →", use_container_width=True):
+            st.session_state.sel_match = {
+                "liga": wyb_l, "lid": lid_m, "dtm": "Wybór ręczny",
+                "gosp": gm_h, "gosc": gm_a, "ref": "",
+            }
+            st.session_state.view = "match"
+            st.rerun()
     with tab_ai:
         cb1, cb2 = st.columns([2, 1])
         wyb_rynek = cb1.selectbox("Wybierz rynek / zdarzenie", RYNKI_KARTKI)
-        typ_final = st.text_input("Nazwa własnego rynku", "Over 4.5 YC") if wyb_rynek == "Inny / Własny rynek" else wyb_rynek
-        kurs = cb2.number_input("Kurs bukmachera", min_value=1.01, max_value=50.0, value=1.90, step=0.05)
-        if st.button("🚀 Policz EV i Werdykt AI (Prompt A + B)", type="primary", use_container_width=True):
+        typ_final = (
+            st.text_input("Nazwa własnego rynku", "Over 4.5 YC")
+            if wyb_rynek == "Inny / Własny rynek"
+            else wyb_rynek
+        )
+        kurs = cb2.number_input("Kurs", 1.01, 50.0, 1.90, 0.05)
+        if st.button("🚀 Policz EV i Werdykt AI", type="primary", use_container_width=True):
             key = st.secrets.get("GEMINI_API_KEY", "")
-            if not key: st.error("Brak GEMINI_API_KEY w Secrets!")
+            if not key:
+                st.error("Brak GEMINI_API_KEY w Secrets!")
             else:
                 with st.spinner("Analiza twardych danych..."):
-                    hl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}+{r['AY']}={r['Total_YC']} F:{r['HF']}+{r['AF']}" for _, r in h2h.head(10).iterrows()]) if not h2h.empty else "BRAK DANYCH"
-                    gl = "\n".join([f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}" for _, r in pg["tab"].head(5).iterrows()]) if
+                    hl = "BRAK DANYCH"
+                    if not h2h.empty:
+                        hl = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}+{r['AY']}={r['Total_YC']}"
+                            for _, r in h2h.head(10).iterrows()
+                        ])
+                    gl = "BRAK"
+                    if pg:
+                        gl = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
+                            for _, r in pg["tab"].head(5).iterrows()
+                        ])
+                    al = "BRAK"
+                    if pa:
+                        al = "\n".join([
+                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} "
+                            f"YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
+                            for _, r in pa["tab"].head(5).iterrows()
+                        ])
+                    ref_s = "BRAK DANYCH (M1=0)"
+                    if pr_top:
+                        ref_s = {
+                            k: v for k, v in pr_top.items()
+                            if not str(k).startswith("df_")
+                        }
+                    tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
+                    pkt = (
+                        f"MECZ: {gosp} vs {gosc} | {liga} | {dtm} | "
+                        f"Sędzia: {aref or 'BRAK'} | ZDARZENIE: {typ_final} @ {kurs}\n"
+                        f"S2 H2H ({len(h2h)}):\n{hl}\n"
+                        f"S3 Ref CSV: {ref_s}\n"
+                        f"S4 {gosp}: YC={pg.get('yc')}/{pg.get('ycm')} "
+                        f"(O1.5={pg.get('o15')}%), F_pop={pg.get('fp')}, "
+                        f"F_wym={pg.get('fw')}, FC_own={pg.get('fc_own')}\n{gl}\n"
+                        f"S4 {gosc}: YC={pa.get('yc')}/{pa.get('ycm')} "
+                        f"(O1.5={pa.get('o15')}%), F_pop={pa.get('fp')}, "
+                        f"F_wym={pa.get('fw')}, FC_own={pa.get('fc_own')}\n{al}\n"
+                        f"S6 TABELA:\n{tab_s}\nS1/S5/S7/S8/S9: BRAK DANYCH"
+                    )
+                    try:
+                        st.markdown(run_ai(key, pkt))
+                    except Exception as e:
+                        st.error(f"Błąd API: {e}")
+
+else:
+    st.markdown(
+        """<style>
+        div[data-testid="stVerticalBlockBorderWrapper"]{padding:8px 10px!important;margin-bottom:-6px!important}
+        div[data-testid="stVerticalBlockBorderWrapper"] div[data-testid="stVerticalBlock"]{gap:.35rem!important}
+        div[data-testid="stHorizontalBlock"]{flex-direction:row!important;flex-wrap:nowrap!important;gap:6px!important}
+        div[data-testid="stHorizontalBlock"]>div{flex:1 1 0%!important;min-width:0!important}
+        button[kind="secondary"]{padding:2px 8px!important;min-height:32px!important;font-size:12px!important}
+        </style>""",
+        unsafe_allow_html=True,
+    )
+    t_feed, t_data = st.tabs(["📅 Mecze na dziś", "⚙️ Bazy CSV & Inna liga"])
+
+    with t_feed:
+        dzis_str = datetime.now().strftime("%Y-%m-%d")
+        c1, c2 = st.columns([2, 1])
+        tylko_33 = c1.checkbox("Główne ligi", value=True)
+        force_t = c2.button("🔄 Odśwież (1 req)", use_container_width=True)
+        df_today = pobierz_mecze_dnia(dzis_str, apifb_key, force=force_t)
+        if df_today.empty:
+            st.info("Kliknij **Odśwież (1 req)**, aby pobrać dzisiejsze mecze.")
+        else:
+            df_show = df_today[df_today["Tracked"] == 1] if tylko_33 else df_today
+            if df_show.empty:
+                df_show = df_today
+            st.caption(f"Data: **{dzis_str}** • Mecze: **{len(df_show)}**")
+            for idx, r in df_show.iterrows():
+                lg, lid = r["League"], int(r["LeagueID"])
+                if lg in FD_LEAGUES:
+                    dfl = df_fd[df_fd["League"] == lg]
+                elif not df_api.empty and lg in df_api["League"].values:
+                    dfl = df_api[df_api["League"] == lg]
+                else:
+                    dfl = pd.DataFrame()
+                tms_c = sorted(dfl["HomeTeam"].dropna().unique()) if not dfl.empty else []
+                gh = map_tm(r["HomeTeam"], tms_c) if tms_c else r["HomeTeam"]
+                ga = map_tm(r["AwayTeam"], tms_c) if tms_c else r["AwayTeam"]
+                ref = str(r["Referee"]).strip() if pd.notna(r["Referee"]) else ""
+                pg5 = t_stats(dfl, gh, 5) if not dfl.empty else {}
+                pa5 = t_stats(dfl, ga, 5) if not dfl.empty else {}
+                pr = r_stats(dfl, rdf, lg, ref, gh, ga) if (ref and not dfl.empty) else {}
+                if pg5 and pa5:
+                    s_yc = round(pg5["yc"] + pa5["yc"], 2)
+                    pill_txt = (
+                        f"🟨 Ost. 5: <b>{gh[:3].upper()} {pg5['yc']} — "
+                        f"{pa5['yc']} {ga[:3].upper()}</b> (Σ {s_yc})"
+                    )
+                else:
+                    pill_txt = "🟨 Ost. 5: brak w CSV"
+                with st.container(border=True):
+                    st.markdown(
+                        f"<div style='font-size:11px;color:#9e9e9e;'>{r['Time']} • {lg}</div>"
+                        f"<div style='font-size:15px;font-weight:700;white-space:nowrap;"
+                        f"overflow:hidden;text-overflow:ellipsis;margin:2px 0;'>{gh} vs {ga}</div>"
+                        f"<div style='background:#1e2126;border-radius:6px;padding:4px 8px;"
+                        f"font-size:12px;color:#e0e0e0;margin:2px 0;'>{pill_txt}</div>",
+                        unsafe_allow_html=True,
+                    )
+                    b1, b2 = st.columns(2)
+                    if ref:
+                        lbl = f"👨‍⚖️ {ref} ({pr['yc']} YC)" if pr else f"👨‍⚖️ {ref}"
+                        if b1.button(lbl, key=f"ref_{idx}_{r['EventID']}", use_container_width=True):
+                            st.session_state.sel_match = {
+                                "liga": lg, "lid": lid, "dtm": f"{dzis_str} {r['Time']}",
+                                "gosp": gh, "gosc": ga, "ref": ref, "back": "feed",
+                            }
+                            st.session_state.view = "ref"
+                            st.rerun()
+                    else:
+                        b1.markdown(
+                            "<div style='font-size:11px;color:#777;padding-top:6px;'>"
+                            "👨‍⚖️ Brak sędziego</div>",
+                            unsafe_allow_html=True,
+                        )
+                    if b2.button("📊 Statystyki & AI →", key=f"m_{idx}_{r['EventID']}", use_container_width=True):
+                        st.session_state.sel_match = {
+                            "liga": lg, "lid": lid, "dtm": f"{dzis_str} {r['Time']}",
+                            "gosp": gh, "gosc": ga, "ref": ref,
+                        }
+                        st.session_state.view = "match"
+                        st.rerun()
+
+    with t_data:
+        wyb_l = st.selectbox("Wybierz ligę", sorted(list(NAME_TO_ID.keys())))
+        lid_m = NAME_TO_ID[wyb_l]
+        if wyb_l in FD_LEAGUES:
+            dfl_m = df_fd[df_fd["League"] == wyb_l].copy()
+        elif not df_api.empty and wyb_l in df_api["League"].values:
+            dfl_m = df_api[df_api["League"] == wyb_l].copy()
+        else:
+            dfl_m = pd.DataFrame()
+        if wyb_l in FD_LEAGUES:
+            c_u1, c_u2 = st.columns(2)
+            if c_u1.button("⚡ Update sędziów (2026, 1 req)", use_container_width=True):
+                n = sync_refs_fd(wyb_l, lid_m, dfl_m, apifb_key, (2026,))
+                st.success(f"Zsynchronizowano {n} meczów!")
+                st.rerun()
+            if c_u2.button("📚 Archiwum sędziów (2022-26, 5 req)", use_container_width=True):
+                n = sync_refs_fd(wyb_l, lid_m, dfl_m, apifb_key, (2022, 2023, 2024, 2025, 2026))
+                st.success(f"Zapisano {n} meczów!")
+                st.rerun()
+        else:
+            ile_req = st.slider("Ile ostatnich meczów pobrać (1 req = 1 mecz)", 5, 40, 20)
+            if st.button(f"📥 Pobierz statystyki: {wyb_l}", type="primary", use_container_width=True):
+                b, t = st.progress(0), st.empty()
+                n = fetch_apifb_league_history(
+                    wyb_l, lid_m, apifb_key, (2025, 2026), ile_req,
+                    lambda p, s: (b.progress(p), t.caption(s)),
+                )
+                b.empty()
+                t.empty()
+                st.success(f"Uzupełniono {n} meczów!")
+                st.rerun()
+        st.divider()
+        st.subheader("🔍 Otwórz dowolny mecz ręcznie")
+        tms_m = sorted(dfl_m["HomeTeam"].dropna().unique()) if not dfl_m.empty else ["Brak drużyn"]
+        cm1, cm2 = st.columns(2)
+        gm_h = cm1.selectbox("Gospodarze", tms_m)
+        gm_a = cm2.selectbox("Goście", tms_m, index=min(1, len(tms_m) - 1))
+        if st.button("Otwórz ten mecz →", use_container_width=True):
+            st.session_state.sel_match = {
+                "liga": wyb_l, "lid": lid_m, "dtm": "Wybór ręczny",
+                "gosp": gm_h, "gosc": gm_a, "ref": "",
+            }
+            st.session_state.view = "match"
+            st.rerun()
