@@ -66,7 +66,7 @@ def pobierz_kolejke_openligadb(shortcut):
             dt = m.get("matchDateTime", "").replace("T", " ")[:16]
             status = "ZAKOŃCZONY" if m.get("matchIsFinished", False) else "NADCHODZĄCY"
             if t1 and t2:
-                mecze.append({"label": f"[{dt}] {t1} vs {t2} ({status})", "home_raw": t1, "away_raw": t2})
+                mecze.append({"label": f"[{dt}] {t1} vs {t2} ({status})", "home_raw": t1, "away_raw": t2, "dt": dt})
         return mecze
     except Exception:
         return []
@@ -182,6 +182,35 @@ def profil_druzyny(df_liga, druzyna, ile_ostatnich=10):
     }
 
 
+def uruchom_analize_gemini(api_key, pakiet_danych_tekst):
+    instrukcja_systemowa = (
+        "Jesteś Elitarnym Analitykiem Inwestycyjnym Rynku Sportowego i Senior Data Scientistem. "
+        "Wykonaj dwuetapową procedurę: najpierw PROMPT A (ZBIERANIE DANYCH — uporządkuj surowe fakty i liczby w sekcjach S1-S9 oraz wygeneruj tabelę jakości danych; jeśli dla sekcji brak danych, wpisz BRAK DANYCH i przypisz wagę 0), "
+        "następnie PROMPT B (ANALIZA I WERDYKT). "
+        "Stosuj 4 Prawa Psychologiczne (Brzytwa Hitchensa: narracje bez dowodów = waga 0; Brzytwa Ockhama: surowe YC i F/C > złożone narracje; Loss Aversion: fractional Kelly 25%, max 3% bankrolla; Bandwagon Effect: sprawdź owczy pęd). "
+        "Priorytet danych: 1. mecze tych drużyn z tym sędzią (100%), 2. H2H tych drużyn (80%), 3. ogólna średnia sędziego (max 10%), 4. średnia ligowa (max 5%). "
+        "Bazowe wagi modułów: M1 Sędzia & Ref-Streak 30%, M2 Taktyka & F/C Ratio 20%, M3 Motywacja/Tabela/Cleaning 20%, M4 H2H & Derby 15%, M5 Smart Money & Integrity 15%. "
+        "Jeśli jakakolwiek sekcja ma BRAK DANYCH, wyzeruj jej wagę i przeskaluj pozostałe moduły proporcjonalnie do 100%, pokazując tabelę skorygowanych wag PRZED oceną modułów. "
+        "Próg decyzyjny BET tylko jeśli: EV > +5%, pewność WYSOKA lub ŚREDNIA w min. 3 z 5 modułów, M5 != ALARM, max 2 moduły z BRAK DANYCH. W przeciwnym razie NO BET. "
+        "Zakończ pełną KARTĄ WERDYKTU (MECZ, TYP, KURS, SZANSA NA TYP %, IMPLIED PROBABILITY %, EV %, STAWKA fractional Kelly 25%, PRZYKŁAD 1000 PLN, REKOMENDACJA, PEWNOŚĆ OGÓLNA, GŁÓWNE ARGUMENTY ZA, GŁÓWNE RYZYKA, PUŁAPKA OWCZEGO PĘDU)."
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    payload = {
+        "systemInstruction": {"parts": [{"text": instrukcja_systemowa}]},
+        "contents": [{"parts": [{"text": pakiet_danych_tekst}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    return res["candidates"][0]["content"]["parts"][0]["text"]
+
+
 col_logo, col_btn = st.columns([3, 1])
 with col_logo:
     st.title("🟨 Tactical Cards & Fouls Hub")
@@ -212,12 +241,14 @@ sedziowie = sorted(df_liga["Referee"].dropna().unique())
 
 idx_gosp = 0
 idx_gosc = min(1, len(druzyny) - 1)
+data_meczu_str = "Brak z API"
 
 if wybrana_liga in OPENLIGA_MAP:
     mecze_kolejki = pobierz_kolejke_openligadb(OPENLIGA_MAP[wybrana_liga])
     if mecze_kolejki:
         wybrany_mecz_label = st.selectbox("📅 Mecz z aktualnej kolejki (OpenLigaDB)", [m["label"] for m in mecze_kolejki])
         wybrany_obj = next(m for m in mecze_kolejki if m["label"] == wybrany_mecz_label)
+        data_meczu_str = wybrany_obj.get("dt", "")
         dop_h = dopasuj_nazwe_druzyny(wybrany_obj["home_raw"], druzyny)
         dop_a = dopasuj_nazwe_druzyny(wybrany_obj["away_raw"], druzyny)
         if dop_h in druzyny:
@@ -238,7 +269,7 @@ p_gosp = profil_druzyny(df_liga, gosp, ile_ostatnich=10)
 p_gosc = profil_druzyny(df_liga, gosc, ile_ostatnich=10)
 
 if not p_ref:
-    st.info(f"Mecz: **{gosp} vs {gosc}** | Sędzia: brak nazwisk arbitrów w pliku CSV dla tej ligi (sprawdź sędziego na SofaScore/Flashscore).")
+    st.info(f"Mecz: **{gosp} vs {gosc}** | Sędzia: brak nazwisk arbitrów w pliku CSV dla tej ligi (możesz wpisać ręcznie w zakładce Analiza AI).")
 else:
     fc_val = p_ref.get("fc_ratio", 0)
     if fc_val > 0 and fc_val < 5.0:
@@ -248,11 +279,84 @@ else:
     else:
         st.error(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (POBŁAŻLIWY, F/C: {fc_val})")
 
-tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs(["👨‍⚖️ Sędzia (S3)", "👟 Drużyny & Faule (S4)", "⚔️ Head-to-Head (S2)", "📥 Eksport CSV"])
+tab_ai, tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs([
+    "🧠 Analiza AI (A+B)",
+    "👨‍⚖️ Sędzia (S3)",
+    "👟 Drużyny & Faule (S4)",
+    "⚔️ Head-to-Head (S2)",
+    "📥 Eksport CSV",
+])
+
+h2h = df_liga[((df_liga["HomeTeam"] == gosp) & (df_liga["AwayTeam"] == gosc)) | ((df_liga["HomeTeam"] == gosc) & (df_liga["AwayTeam"] == gosp))].copy()
+
+with tab_ai:
+    st.subheader("🧠 Silnik Prompt A + B (Gemini AI)")
+    col_a1, col_a2, col_a3 = st.columns(3)
+    with col_a1:
+        typ_rynek = st.text_input("Badany typ", value="Over 4.5 YC")
+    with col_a2:
+        kurs_typ = st.number_input("Kurs bukmachera", min_value=1.01, max_value=50.0, value=1.95, step=0.05)
+    with col_a3:
+        sedzia_manual = st.text_input("Sędzia (jeśli brak w CSV)", value="" if sedzia == "Brak w CSV" else sedzia)
+
+    col_b1, col_b2 = st.columns(2)
+    with col_b1:
+        kursy_1x2 = st.text_input("Kursy 1 / X / 2 (opcjonalnie)", value="BRAK DANYCH")
+        absencje_txt = st.text_input("Absencje / Kontuzje (S7)", value="BRAK DANYCH")
+    with col_b2:
+        cleaning_tabela = st.text_input("Tabela / Cleaning / Zagrożeni kartką (S5-S6)", value="BRAK DANYCH")
+        ruchy_osint = st.text_input("Ruchy kursowe S1 / Pogoda S8 / OSINT S9", value="BRAK DANYCH")
+
+    if st.button("🚀 Uruchom pełną analizę Prompt A + B", type="primary", use_container_width=True):
+        api_key = st.secrets.get("GEMINI_API_KEY", "")
+        if not api_key:
+            st.error("Brak klucza GEMINI_API_KEY w Streamlit Secrets! Dodaj go w Settings -> Secrets.")
+        else:
+            with st.spinner("Przetwarzanie surowych danych CSV przez Prompt A i B..."):
+                h2h_lines = []
+                for _, r in h2h.head(10).iterrows():
+                    h2h_lines.append(f"{r['Date']}: {r['HomeTeam']} {r['FTHG']}:{r['FTAG']} {r['AwayTeam']} | YC: {r['HY']}+{r['AY']}={r['Total_YC']}, RC: {r['Total_RC']}, Faule: {r['HF']}+{r['AF']}, Sędzia: {r['Referee']}")
+                h2h_blok = "\n".join(h2h_lines) if h2h_lines else "BRAK DANYCH (0 spotkań H2H w bazie)"
+
+                gosp_lines = []
+                if p_gosp:
+                    for _, r in p_gosp["tabela_ostatnie"].head(5).iterrows():
+                        gosp_lines.append(f"{r['Date']}: {r['HomeTeam']} vs {r['AwayTeam']} ({r['FTHG']}:{r['FTAG']}) | YC: {r['HY']}-{r['AY']}, Faule: {r['HF']}-{r['AF']}")
+                gosc_lines = []
+                if p_gosc:
+                    for _, r in p_gosc["tabela_ostatnie"].head(5).iterrows():
+                        gosc_lines.append(f"{r['Date']}: {r['HomeTeam']} vs {r['AwayTeam']} ({r['FTHG']}:{r['FTAG']}) | YC: {r['HY']}-{r['AY']}, Faule: {r['HF']}-{r['AF']}")
+
+                pakiet = (
+                    f"DANE WEJŚCIOWE MECZU:\n"
+                    f"- Mecz: {gosp} vs {gosc}\n"
+                    f"- Liga / Data: {wybrana_liga} | {data_meczu_str}\n"
+                    f"- Sędzia: {sedzia_manual if sedzia_manual else 'BRAK DANYCH'}\n"
+                    f"- Badany typ i kurs: {typ_rynek} @ {kurs_typ}\n"
+                    f"- Kursy 1/X/2: {kursy_1x2}\n\n"
+                    f"DANE Z BAZY CSV (5 SEZONÓW FOOTBALL-DATA):\n"
+                    f"1. S2 H2H (liczba meczów: {len(h2h)}):\n{h2h_blok}\n\n"
+                    f"2. S3 PROFIL SĘDZIEGO Z BAZY CSV:\n{json.dumps(p_ref, ensure_ascii=False) if p_ref else 'BRAK DANYCH W CSV'}\n\n"
+                    f"3. S4 STATYSTYKI {gosp} (ost. 10 meczów):\n"
+                    f"Śr. YC własne: {p_gosp.get('sr_yc_wlasne', 'BRAK')}, Śr. YC w meczu: {p_gosp.get('sr_yc_mecz', 'BRAK')}, Faule popełnione: {p_gosp.get('sr_faule_popelnione', 'BRAK')}, Faule wymuszone: {p_gosp.get('sr_faule_wymuszone', 'BRAK')}, F/C: {p_gosp.get('fc_druzyny', 'BRAK')}\n"
+                    f"Ostatnie 5 meczów {gosp}:\n" + ("\n".join(gosp_lines) if gosp_lines else "BRAK DANYCH") + "\n\n"
+                    f"4. S4 STATYSTYKI {gosc} (ost. 10 meczów):\n"
+                    f"Śr. YC własne: {p_gosc.get('sr_yc_wlasne', 'BRAK')}, Śr. YC w meczu: {p_gosc.get('sr_yc_mecz', 'BRAK')}, Faule popełnione: {p_gosc.get('sr_faule_popelnione', 'BRAK')}, Faule wymuszone: {p_gosc.get('sr_faule_wymuszone', 'BRAK')}, F/C: {p_gosc.get('fc_druzyny', 'BRAK')}\n"
+                    f"Ostatnie 5 meczów {gosc}:\n" + ("\n".join(gosc_lines) if gosc_lines else "BRAK DANYCH") + "\n\n"
+                    f"5. DANE UZUPEŁNIAJĄCE OD UŻYTKOWNIKA:\n"
+                    f"- S1 Ruchy kursowe / S8 Warunki / S9 OSINT: {ruchy_osint}\n"
+                    f"- S5 Cleaning / S6 Tabela: {cleaning_tabela}\n"
+                    f"- S7 Absencje: {absencje_txt}\n"
+                )
+                try:
+                    raport_ai = uruchom_analize_gemini(api_key, pakiet)
+                    st.markdown(raport_ai)
+                except Exception as e:
+                    st.error(f"Błąd połączenia z Gemini API: {e}")
 
 with tab_ref:
     if not p_ref:
-        st.warning("Darmowy plik CSV dla tej ligi nie zawiera nazwisk sędziów (Football-Data publikuje je tylko dla lig angielskich). Użyj zakładek **Drużyny & Faule** oraz **Head-to-Head**, a profil sędziego sprawdź w SofaScore.")
+        st.warning("Darmowy plik CSV dla tej ligi nie zawiera nazwisk sędziów (Football-Data publikuje je tylko dla lig angielskich). Użyj zakładek **Drużyny & Faule** oraz **Head-to-Head**, a sędziego wpisz ręcznie w zakładce **Analiza AI**.")
     else:
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Śr. Żółtych (YC)", f"{p_ref['sr_yc']}", f"Mecze: {p_ref['mecze']}")
@@ -289,7 +393,6 @@ with tab_teams:
             st.dataframe(p_gosc["tabela_ostatnie"], use_container_width=True, hide_index=True)
 
 with tab_h2h:
-    h2h = df_liga[((df_liga["HomeTeam"] == gosp) & (df_liga["AwayTeam"] == gosc)) | ((df_liga["HomeTeam"] == gosc) & (df_liga["AwayTeam"] == gosp))].copy()
     if h2h.empty:
         st.warning("Brak bezpośrednich spotkań H2H w ostatnich 5 sezonach (PRÓBKA ZBYT MAŁA).")
     else:
