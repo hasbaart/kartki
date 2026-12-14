@@ -7,6 +7,8 @@ st.set_page_config(page_title="Cards & Fouls Analyzer", page_icon="🟨", layout
 
 SEASONS = ["2223", "2324", "2425", "2526", "2627"]
 LEAGUES_FD = {
+    "E0": "Anglia - Premier League",
+    "E1": "Anglia - Championship",
     "SP1": "Hiszpania - LaLiga",
     "D1": "Niemcy - Bundesliga",
     "D2": "Niemcy - 2. Bundesliga",
@@ -41,6 +43,8 @@ def pobierz_baze_csv(progress_callback=None):
                 df = pd.read_csv(url, encoding="latin1")
                 wanted = [c for c in cols_check if c in df.columns]
                 df = df[wanted].copy()
+                if "Referee" not in df.columns:
+                    df["Referee"] = "Brak w CSV"
                 df["League"] = league_name
                 df["Season"] = season
                 frames.append(df)
@@ -49,9 +53,14 @@ def pobierz_baze_csv(progress_callback=None):
     if not frames:
         return pd.DataFrame()
     full_df = pd.concat(frames, ignore_index=True)
+    if "Referee" not in full_df.columns:
+        full_df["Referee"] = "Brak w CSV"
+    full_df["Referee"] = full_df["Referee"].fillna("Brak w CSV")
     for col in ["FTHG", "FTAG", "HF", "AF", "HY", "AY", "HR", "AR"]:
         if col in full_df.columns:
             full_df[col] = pd.to_numeric(full_df[col], errors="coerce")
+        else:
+            full_df[col] = np.nan
     full_df["Total_Fouls"] = full_df["HF"] + full_df["AF"]
     full_df["Total_YC"] = full_df["HY"] + full_df["AY"]
     full_df["Total_RC"] = full_df["HR"] + full_df["AR"]
@@ -68,11 +77,17 @@ def pobierz_baze_csv(progress_callback=None):
 
 def wczytaj_baze():
     if os.path.exists(CSV_CACHE_FILE):
-        return pd.read_csv(CSV_CACHE_FILE)
+        df = pd.read_csv(CSV_CACHE_FILE)
+        if "Referee" not in df.columns:
+            df["Referee"] = "Brak w CSV"
+        df["Referee"] = df["Referee"].fillna("Brak w CSV")
+        return df
     return pd.DataFrame()
 
 
 def profil_sedziego(df_liga, sedzia):
+    if sedzia == "Brak w CSV":
+        return {}
     sub = df_liga[df_liga["Referee"] == sedzia].dropna(subset=["Total_YC"])
     if sub.empty:
         return {}
@@ -167,18 +182,23 @@ p_ref = profil_sedziego(df_liga, sedzia)
 p_gosp = profil_druzyny(df_liga, gosp, ile_ostatnich=10)
 p_gosc = profil_druzyny(df_liga, gosc, ile_ostatnich=10)
 
-fc_val = p_ref.get("fc_ratio", 0)
-if fc_val > 0 and fc_val < 5.0:
-    st.success(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (RYGORYSTYCZNY, F/C: {fc_val})")
-elif fc_val <= 6.8:
-    st.warning(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (ŚREDNI, F/C: {fc_val})")
+if not p_ref:
+    st.info(f"Mecz: **{gosp} vs {gosc}** | Sędzia: brak nazwisk arbitrów w pliku CSV dla tej ligi (sprawdź sędziego na SofaScore/Flashscore).")
 else:
-    st.error(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (POBŁAŻLIWY, F/C: {fc_val})")
+    fc_val = p_ref.get("fc_ratio", 0)
+    if fc_val > 0 and fc_val < 5.0:
+        st.success(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (RYGORYSTYCZNY, F/C: {fc_val})")
+    elif fc_val <= 6.8:
+        st.warning(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (ŚREDNI, F/C: {fc_val})")
+    else:
+        st.error(f"Mecz: **{gosp} vs {gosc}** | Sędzia: **{sedzia}** (POBŁAŻLIWY, F/C: {fc_val})")
 
 tab_ref, tab_teams, tab_h2h, tab_csv = st.tabs(["👨‍⚖️ Sędzia (S3)", "👟 Drużyny & Faule (S4)", "⚔️ Head-to-Head (S2)", "📥 Eksport CSV"])
 
 with tab_ref:
-    if p_ref:
+    if not p_ref:
+        st.warning("Darmowy plik CSV dla tej ligi nie zawiera nazwisk sędziów (Football-Data publikuje je tylko dla lig angielskich). Użyj zakładek **Drużyny & Faule** oraz **Head-to-Head**, a profil sędziego sprawdź w SofaScore.")
+    else:
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Śr. Żółtych (YC)", f"{p_ref['sr_yc']}", f"Mecze: {p_ref['mecze']}")
         m2.metric("Śr. Fauli / mecz", f"{p_ref['sr_fauli']}", f"F/C: {p_ref['fc_ratio']}")
