@@ -643,7 +643,7 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                     except Exception as e:
                         st.error(f"Błąd AI: {e}")
  
-        from pathlib import Path
+from pathlib import Path
 import datetime as dt
 import re
 import pandas as pd
