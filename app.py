@@ -639,6 +639,4 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         f"TYP: {typ_final} @ {kurs}"
                     )
 
-                    ref_s = {k: v for k, v in pr_top.items() if not str(k).startswith("df_")} if pr_top else "BRAK DANYCH (M1=0)"
-                    tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
-                    pkt = "MECZ: " + gosp + " vs " + gosc + " | " + liga + " | " + dtm + " | Sedzia: " + (aref or "BRAK") + " | TYP: " + typ_final + " @ " + str(kurs) + "\nS2 H2H:\n" + hl + "\nS3 REF:\n" + str(ref_s) + "\nS4 GOSP:\n" + gl + "\nS4 GOSC:\n" + al + "\nS6 TABELA:\n" + tab_s + "\nS1/S5/S7/S8/S9: BRAK DANYCH"
+                    
