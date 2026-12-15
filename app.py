@@ -700,3 +700,120 @@ else:
                 st.rerun()
     except Exception as e:
         st.error(f"Błąd pobierania dzisiejszych meczów: {e}")
+import datetime as dt
+import requests
+
+TODAY_STR = dt.date.today().isoformat()
+
+# Rozgrywki z Twojego ekranu + puchary i turnieje reprezentacyjne
+# Możesz dopisywać kolejne nazwy lub dokładne ID lig z API-Football
+ALLOWED_LEAGUES = {
+    "euro",
+    "european championship",
+    "world cup",
+    "mistrzostwa świata",
+    "laliga",
+    "bundesliga",
+    "serie a",
+    "eredivisie",
+    "saudi pro league",
+    "pro league",
+    "first division a",
+    "jupiler pro league",
+    "1. liga",
+    "super league 1",
+    "super league",
+    "ligue 1",
+    "primera a",
+    "liga mx",
+    "2. bundesliga",
+    "süper lig",
+    "super lig",
+    "liga portugal",
+    "primeira liga",
+    "ekstraklasa",
+    "i liga",
+    "1. liga polska",
+    "liga i",
+    "super liga",
+    "first professional league",
+    "liga profesional",
+    "liga de primera",
+    "serie b",
+    "uefa champions league",
+    "liga mistrzów",
+    "uefa europa league",
+    "liga europy",
+    "uefa europa conference league",
+    "conference league",
+    "liga konferencji",
+}
+
+def get_football_api_key() -> str:
+    for k in ("API_FOOTBALL_KEY", "APIFOOTBALL_KEY", "API_SPORTS_KEY", "APISPORTS_KEY", "FOOTBALL_API_KEY"):
+        if k in st.secrets and st.secrets[k]:
+            return str(st.secrets[k]).strip()
+    return ""
+
+def is_allowed_league(league_name: str, country: str, league_id: int | None) -> bool:
+    lname = (league_name or "").strip().lower()
+    full_name = f"{country or ''} - {league_name or ''}".strip(" -").lower()
+    return (
+        (league_id in ALLOWED_LEAGUES)
+        or (lname in ALLOWED_LEAGUES)
+        or (full_name in ALLOWED_LEAGUES)
+    )
+
+@st.cache_data(ttl=1800)
+def fetch_today_filtered_fixtures(date_str: str, api_key: str):
+    if not api_key:
+        return []
+    url = "https://v3.football.api-sports.io/fixtures"
+    headers = {"x-apisports-key": api_key}
+    resp = requests.get(url, headers=headers, params={"date": date_str}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json().get("response", [])
+    rows = []
+    for item in data:
+        fixture = item.get("fixture", {})
+        league = item.get("league", {})
+        teams = item.get("teams", {})
+        lid = league.get("id")
+        lname = league.get("name", "")
+        country = league.get("country", "")
+        if not is_allowed_league(lname, country, lid):
+            continue
+        rows.append({
+            "fixture_id": fixture.get("id"),
+            "time": (fixture.get("date") or "")[11:16],
+            "league": f"{country} - {lname}".strip(" -"),
+            "home": teams.get("home", {}).get("name", ""),
+            "away": teams.get("away", {}).get("name", ""),
+        })
+    return rows
+
+st.subheader(f"Dzisiejsze mecze ({TODAY_STR})")
+
+API_KEY = get_football_api_key()
+
+if not API_KEY:
+    st.warning("Brak API_FOOTBALL_KEY w st.secrets.")
+else:
+    try:
+        matches = fetch_today_filtered_fixtures(TODAY_STR, API_KEY)
+        if not matches:
+            st.info("Brak dzisiejszych meczów z wybranych rozgrywek.")
+        else:
+            for idx, m in enumerate(matches):
+                with st.container(border=True):
+                    c1, c2 = st.columns([4, 1])
+                    with c1:
+                        st.markdown(f"**{m['time']}** · {m['league']}")
+                        st.markdown(f"### {m['home']} vs {m['away']}")
+                    with c2:
+                        if st.button("Analizuj", key=f"btn_match_{m['fixture_id']}_{idx}", use_container_width=True):
+                            st.session_state["selected_match"] = m
+                            st.session_state["view"] = "match"
+                            st.rerun()
+    except Exception as e:
+        st.error(f"Błąd pobierania dzisiejszych meczów: {e}")
