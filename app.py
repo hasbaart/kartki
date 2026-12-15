@@ -642,13 +642,25 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         st.markdown(run_ai(key, pkt))
                     except Exception as e:
                         st.error(f"Błąd AI: {e}")
+ 
+        from pathlib import Path
 import datetime as dt
 import re
 import pandas as pd
 import requests
 
+DATA_DIR = Path("data")
+TEAMS_CSV_PATH = DATA_DIR / "teams_leagues.csv"
+MATCHES_CSV_PATH = DATA_DIR / "cards_matches.csv"
+
 TODAY_STR = dt.date.today().isoformat()
 
+# Wpisz dokładne ID swoich 33 rozgrywek + pucharów z API-Football
+TRACKED_LEAGUE_IDS: list[int] = [
+    # Przykład: 39, 140, 78, 135, 61, 106, 2, 3, 848
+]
+
+# Dopasowanie po parze (kraj, liga) lub po turniejach/pucharach (bez ogólnego "ligue 1")
 ALLOWED_COUNTRY_LEAGUES = {
     ("spain", "la liga"),
     ("spain", "laliga"),
@@ -694,18 +706,227 @@ ALLOWED_TOURNAMENTS = {
     "european championship",
 }
 
+
 def get_football_api_key() -> str:
     for k in ("API_FOOTBALL_KEY", "APIFOOTBALL_KEY", "API_SPORTS_KEY", "APISPORTS_KEY", "FOOTBALL_API_KEY"):
         if k in st.secrets and st.secrets[k]:
             return str(st.secrets[k]).strip()
     return ""
 
-def is_tracked_match(country: str, league_name: str) -> bool:
+
+def _current_season_year(ref_date: dt.date | None = None) -> int:
+    d = ref_date or dt.date.today()
+    return d.year if d.month >= 7 else d.year - 1
+
+
+def _ensure_data_dir() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def load_teams_db() -> pd.DataFrame:
+    if TEAMS_CSV_PATH.exists():
+        return pd.read_csv(TEAMS_CSV_PATH)
+    return pd.DataFrame(columns=["league_id", "league_name", "country", "season", "team_id", "team_name"])
+
+
+def load_matches_db() -> pd.DataFrame:
+    if MATCHES_CSV_PATH.exists():
+        df = pd.read_csv(MATCHES_CSV_PATH)
+        for c in ("home_yc", "away_yc", "total_yc"):
+            if c in df.columns:
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        if "total_yc" not in df.columns and ("home_yc" in df.columns or "away_yc" in df.columns):
+            hy = df["home_yc"] if "home_yc" in df.columns else 0.0
+            ay = df["away_yc"] if "away_yc" in df.columns else 0.0
+            df["total_yc"] = pd.to_numeric(hy, errors="coerce").fillna(0.0) + pd.to_numeric(ay, errors="coerce").fillna(0.0)
+        return df
+    return pd.DataFrame(
+        columns=[
+            "fixture_id",
+            "date",
+            "league_id",
+            "league_name",
+            "home_team",
+            "away_team",
+            "home_yc",
+            "away_yc",
+            "total_yc",
+            "referee",
+        ]
+    )
+
+
+def seed_teams_for_leagues(api_key: str, league_ids: list[int], season: int, skip_existing: bool = True) -> tuple[int, int]:
+    _ensure_data_dir()
+    existing_df = load_teams_db()
+    existing_leagues = set(
+        pd.to_numeric(existing_df.get("league_id", pd.Series(dtype="float64")), errors="coerce")
+        .dropna()
+        .astype(int)
+        .tolist()
+    )
+
+    headers = {"x-apisports-key": api_key}
+    new_rows = []
+    fetched_leagues = 0
+
+    for lid in league_ids:
+        if skip_existing and lid in existing_leagues:
+            continue
+        resp = requests.get(
+            "https://v3.football.api-sports.io/teams",
+            headers=headers,
+            params={"league": lid, "season": season},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if payload.get("errors"):
+            raise RuntimeError(f"API błąd dla ligi {lid}: {payload['errors']}")
+
+        fetched_leagues += 1
+        for entry in payload.get("response", []):
+            team = entry.get("team", {})
+            league = entry.get("league", {})
+            new_rows.append({
+                "league_id": lid,
+                "league_name": league.get("name", ""),
+                "country": league.get("country", ""),
+                "season": season,
+                "team_id": team.get("id"),
+                "team_name": team.get("name", ""),
+            })
+
+    if new_rows:
+        merged = pd.concat([existing_df, pd.DataFrame(new_rows)], ignore_index=True)
+        merged = merged.drop_duplicates(subset=["league_id", "season", "team_id"], keep="last")
+        merged.to_csv(TEAMS_CSV_PATH, index=False)
+
+    return fetched_leagues, len(new_rows)
+
+
+def _extract_fixture_yellow_cards(headers: dict, fixture_id: int, home_id: int | None, away_id: int | None) -> tuple[float | None, float | None]:
+    resp = requests.get(
+        "https://v3.football.api-sports.io/fixtures/statistics",
+        headers=headers,
+        params={"fixture": fixture_id},
+        timeout=20,
+    )
+    if not resp.ok:
+        return None, None
+
+    home_yc = None
+    away_yc = None
+    for block in resp.json().get("response", []):
+        tid = block.get("team", {}).get("id")
+        yc_val = None
+        for stat in block.get("statistics", []):
+            if stat.get("type") == "Yellow Cards" and stat.get("value") is not None:
+                try:
+                    yc_val = float(stat["value"])
+                except (TypeError, ValueError):
+                    yc_val = None
+                break
+        if tid == home_id:
+            home_yc = yc_val
+        elif tid == away_id:
+            away_yc = yc_val
+
+    return home_yc, away_yc
+
+
+def update_finished_round_cards(api_key: str, league_ids: list[int], lookback_days: int = 4) -> tuple[int, int]:
+    _ensure_data_dir()
+    existing_df = load_matches_db()
+    known_ids = set(
+        pd.to_numeric(existing_df.get("fixture_id", pd.Series(dtype="float64")), errors="coerce")
+        .dropna()
+        .astype(int)
+        .tolist()
+    )
+
+    headers = {"x-apisports-key": api_key}
+    today = dt.date.today()
+    dates_to_check = [(today - dt.timedelta(days=offset)).isoformat() for offset in range(lookback_days)]
+
+    added_matches = 0
+    seen_in_run = set()
+
+    for d_str in dates_to_check:
+        resp = requests.get(
+            "https://v3.football.api-sports.io/fixtures",
+            headers=headers,
+            params={"date": d_str, "status": "FT"},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if payload.get("errors"):
+            raise RuntimeError(f"API błąd dla daty {d_str}: {payload['errors']}")
+
+        for item in payload.get("response", []):
+            fx = item.get("fixture", {})
+            lg = item.get("league", {})
+            tm = item.get("teams", {})
+
+            fid = fx.get("id")
+            lid = lg.get("id")
+            if not fid or not lid:
+                continue
+            if league_ids and lid not in league_ids:
+                continue
+            if not league_ids and not is_tracked_match(lg.get("country", ""), lg.get("name", "")):
+                continue
+            if fid in known_ids or fid in seen_in_run:
+                continue
+
+            home_info = tm.get("home", {})
+            away_info = tm.get("away", {})
+            home_yc, away_yc = _extract_fixture_yellow_cards(
+                headers=headers,
+                fixture_id=int(fid),
+                home_id=home_info.get("id"),
+                away_id=away_info.get("id"),
+            )
+            total_yc = None
+            if home_yc is not None or away_yc is not None:
+                total_yc = float(home_yc or 0.0) + float(away_yc or 0.0)
+
+            ref_raw = fx.get("referee")
+            ref_clean = ref_raw.split(",")[0].strip() if ref_raw else ""
+
+            seen_in_run.add(fid)
+            added_matches += 1
+            new_record = {
+                "fixture_id": int(fid),
+                "date": (fx.get("date") or "")[:10],
+                "league_id": int(lid),
+                "league_name": f"{lg.get('country', '')} - {lg.get('name', '')}".strip(" -"),
+                "home_team": home_info.get("name", ""),
+                "away_team": away_info.get("name", ""),
+                "home_yc": home_yc,
+                "away_yc": away_yc,
+                "total_yc": total_yc,
+                "referee": ref_clean,
+            }
+            existing_df = pd.concat([existing_df, pd.DataFrame([new_record])], ignore_index=True)
+
+    if added_matches > 0:
+        existing_df = existing_df.drop_duplicates(subset=["fixture_id"], keep="last")
+        existing_df.to_csv(MATCHES_CSV_PATH, index=False)
+
+    return added_matches, len(existing_df)
+
+
+def is_tracked_match(country: str, league_name: str, league_id: int | None = None) -> bool:
+    if TRACKED_LEAGUE_IDS and league_id is not None:
+        return int(league_id) in TRACKED_LEAGUE_IDS
     c = (country or "").strip().lower()
     l = (league_name or "").strip().lower()
     if l in ALLOWED_TOURNAMENTS:
         return True
     return (c, l) in ALLOWED_COUNTRY_LEAGUES
+
 
 def _parse_referee_name(raw_ref: str | None) -> str | None:
     if not raw_ref:
@@ -715,9 +936,11 @@ def _parse_referee_name(raw_ref: str | None) -> str | None:
         return None
     return cleaned
 
+
 def _norm_team(name: str) -> str:
     s = re.sub(r"\b(fc|cf|sc|ac|as|fk|sk|nk|afc|ssc|rc|cd|ud|sd|rcd|bv|sv|vfb|vfl|1\.|fsv)\b", " ", (name or "").lower())
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9ąćęłńóśźż ]+", " ", s)).strip()
+
 
 def _team_matches_series(series: pd.Series, target_team: str) -> pd.Series:
     t_norm = _norm_team(target_team)
@@ -736,11 +959,13 @@ def _team_matches_series(series: pd.Series, target_team: str) -> pd.Series:
 
     return series.fillna("").astype(str).apply(_hit)
 
+
 def _season_label_from_date(d: pd.Timestamp) -> str:
     if pd.isna(d):
         return "Nieznany sezon"
     start_year = d.year if d.month >= 7 else d.year - 1
     return f"{start_year}/{str(start_year + 1)[-2:]}"
+
 
 def _classify_competition_bucket(row_league: str) -> str:
     s = (row_league or "").lower()
@@ -752,20 +977,79 @@ def _classify_competition_bucket(row_league: str) -> str:
         return "Puchary krajowe / ligowe"
     return "Liga"
 
-def _team_yc_avg(team_name: str) -> str:
-    df = globals().get("df_fd")
-    if not isinstance(df, pd.DataFrame) or df.empty or not team_name:
-        return "b/d"
-    vals = []
-    for col_team, col_yc in [("HomeTeam", "HY"), ("AwayTeam", "AY")]:
-        if col_team in df.columns and col_yc in df.columns:
-            mask = _team_matches_series(df[col_team], team_name)
-            num = pd.to_numeric(df.loc[mask, col_yc], errors="coerce").dropna()
-            if not num.empty:
-                vals.extend(num.tolist())
-    return f"{sum(vals) / len(vals):.2f}" if vals else "b/d"
 
-def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_back: int = 4) -> dict:
+@st.cache_data(ttl=3600)
+def _fetch_api_team_yc_avg(team_id: int | None, api_key: str, last_n: int = 10) -> str:
+    if not team_id or not api_key:
+        return "b/d"
+    headers = {"x-apisports-key": api_key}
+    resp = requests.get(
+        "https://v3.football.api-sports.io/fixtures",
+        headers=headers,
+        params={"team": team_id, "last": last_n, "status": "FT"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    fixtures = resp.json().get("response", [])
+    if not fixtures:
+        return "b/d"
+
+    yc_values = []
+    for fx in fixtures:
+        fid = fx.get("fixture", {}).get("id")
+        if not fid:
+            continue
+        s_resp = requests.get(
+            "https://v3.football.api-sports.io/fixtures/statistics",
+            headers=headers,
+            params={"fixture": fid},
+            timeout=15,
+        )
+        if not s_resp.ok:
+            continue
+        for team_block in s_resp.json().get("response", []):
+            if team_block.get("team", {}).get("id") == team_id:
+                for st_item in team_block.get("statistics", []):
+                    if st_item.get("type") == "Yellow Cards" and st_item.get("value") is not None:
+                        try:
+                            yc_values.append(float(st_item["value"]))
+                        except (TypeError, ValueError):
+                            pass
+
+    return f"{sum(yc_values) / len(yc_values):.2f}" if yc_values else "b/d"
+
+
+def _team_yc_avg(
+    matches_df: pd.DataFrame,
+    team_name: str,
+    team_id: int | None = None,
+    api_key: str = "",
+    allow_api: bool = True,
+) -> str:
+    if isinstance(matches_df, pd.DataFrame) and not matches_df.empty and team_name:
+        vals = []
+        if "home_team" in matches_df.columns and "home_yc" in matches_df.columns:
+            m_h = _team_matches_series(matches_df["home_team"], team_name)
+            num_h = pd.to_numeric(matches_df.loc[m_h, "home_yc"], errors="coerce").dropna()
+            if not num_h.empty:
+                vals.extend(num_h.tolist())
+        if "away_team" in matches_df.columns and "away_yc" in matches_df.columns:
+            m_a = _team_matches_series(matches_df["away_team"], team_name)
+            num_a = pd.to_numeric(matches_df.loc[m_a, "away_yc"], errors="coerce").dropna()
+            if not num_a.empty:
+                vals.extend(num_a.tolist())
+        if vals:
+            return f"{sum(vals) / len(vals):.2f}"
+
+    if allow_api and team_id and api_key:
+        try:
+            return _fetch_api_team_yc_avg(team_id, api_key, last_n=10)
+        except Exception:
+            return "b/d"
+    return "b/d"
+
+
+def _referee_team_history(matches_df: pd.DataFrame, ref_name: str, home_team: str, away_team: str, years_back: int = 4) -> dict:
     empty = {
         "h2h": pd.DataFrame(),
         "home_hist": pd.DataFrame(),
@@ -773,17 +1057,16 @@ def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_b
         "home_yc_avg": "b/d",
         "away_yc_avg": "b/d",
     }
-    df = globals().get("df_fd")
-    if not ref_name or not isinstance(df, pd.DataFrame) or df.empty or "Referee" not in df.columns:
+    if not ref_name or not isinstance(matches_df, pd.DataFrame) or matches_df.empty or "referee" not in matches_df.columns:
         return empty
 
     last_token = ref_name.split()[-1].lower()
-    sub = df[df["Referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)].copy()
+    sub = matches_df[matches_df["referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)].copy()
     if sub.empty:
         return empty
 
-    if "Date" in sub.columns:
-        sub["_dt"] = pd.to_datetime(sub["Date"], format="mixed", dayfirst=True, errors="coerce")
+    if "date" in sub.columns:
+        sub["_dt"] = pd.to_datetime(sub["date"], format="mixed", dayfirst=True, errors="coerce")
         cutoff = pd.Timestamp.now() - pd.DateOffset(years=years_back)
         recent = sub[sub["_dt"].isna() | (sub["_dt"] >= cutoff)].copy()
         if not recent.empty:
@@ -792,27 +1075,27 @@ def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_b
     else:
         sub["_dt"] = pd.NaT
 
-    if "HomeTeam" not in sub.columns or "AwayTeam" not in sub.columns:
+    if "home_team" not in sub.columns or "away_team" not in sub.columns:
         return empty
 
-    h_mask = _team_matches_series(sub["HomeTeam"], home_team) | _team_matches_series(sub["AwayTeam"], home_team)
-    a_mask = _team_matches_series(sub["HomeTeam"], away_team) | _team_matches_series(sub["AwayTeam"], away_team)
+    h_mask = _team_matches_series(sub["home_team"], home_team) | _team_matches_series(sub["away_team"], home_team)
+    a_mask = _team_matches_series(sub["home_team"], away_team) | _team_matches_series(sub["away_team"], away_team)
     h2h_mask = h_mask & a_mask
 
-    hy = pd.to_numeric(sub["HY"], errors="coerce") if "HY" in sub.columns else pd.Series(pd.NA, index=sub.index)
-    ay = pd.to_numeric(sub["AY"], errors="coerce") if "AY" in sub.columns else pd.Series(pd.NA, index=sub.index)
+    hy = pd.to_numeric(sub["home_yc"], errors="coerce") if "home_yc" in sub.columns else pd.Series(pd.NA, index=sub.index)
+    ay = pd.to_numeric(sub["away_yc"], errors="coerce") if "away_yc" in sub.columns else pd.Series(pd.NA, index=sub.index)
     sub["_hy"] = hy
     sub["_ay"] = ay
-    sub["_tot_yc"] = hy.fillna(0.0) + ay.fillna(0.0) if ("HY" in sub.columns or "AY" in sub.columns) else pd.Series(pd.NA, index=sub.index)
+    sub["_tot_yc"] = hy.fillna(0.0) + ay.fillna(0.0)
 
     def _format_table(frame: pd.DataFrame, focus_team: str | None = None) -> pd.DataFrame:
         if frame.empty:
             return pd.DataFrame()
         out = []
         for _, r in frame.iterrows():
-            d_str = r["_dt"].strftime("%Y-%m-%d") if pd.notna(r.get("_dt")) else str(r.get("Date", ""))
-            h_n = str(r.get("HomeTeam", ""))
-            a_n = str(r.get("AwayTeam", ""))
+            d_str = r["_dt"].strftime("%Y-%m-%d") if pd.notna(r.get("_dt")) else str(r.get("date", ""))
+            h_n = str(r.get("home_team", ""))
+            a_n = str(r.get("away_team", ""))
             hy_v = r.get("_hy")
             ay_v = r.get("_ay")
             tot_v = r.get("_tot_yc")
@@ -826,7 +1109,7 @@ def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_b
 
             row_dict = {
                 "Data": d_str,
-                "Rozgrywki": str(r.get("League", "")),
+                "Rozgrywki": str(r.get("league_name", "")),
                 "Gospodarz": h_n,
                 "Gość": a_n,
                 "YC Gosp.": int(hy_v) if pd.notna(hy_v) and float(hy_v).is_integer() else (round(float(hy_v), 1) if pd.notna(hy_v) else "b/d"),
@@ -844,16 +1127,16 @@ def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_b
 
     h_focus_vals = []
     for _, r in h_sub.iterrows():
-        if _team_matches_series(pd.Series([r.get("HomeTeam", "")]), home_team).iloc[0] and pd.notna(r.get("_hy")):
+        if _team_matches_series(pd.Series([r.get("home_team", "")]), home_team).iloc[0] and pd.notna(r.get("_hy")):
             h_focus_vals.append(float(r["_hy"]))
-        elif _team_matches_series(pd.Series([r.get("AwayTeam", "")]), home_team).iloc[0] and pd.notna(r.get("_ay")):
+        elif _team_matches_series(pd.Series([r.get("away_team", "")]), home_team).iloc[0] and pd.notna(r.get("_ay")):
             h_focus_vals.append(float(r["_ay"]))
 
     a_focus_vals = []
     for _, r in a_sub.iterrows():
-        if _team_matches_series(pd.Series([r.get("HomeTeam", "")]), away_team).iloc[0] and pd.notna(r.get("_hy")):
+        if _team_matches_series(pd.Series([r.get("home_team", "")]), away_team).iloc[0] and pd.notna(r.get("_hy")):
             a_focus_vals.append(float(r["_hy"]))
-        elif _team_matches_series(pd.Series([r.get("AwayTeam", "")]), away_team).iloc[0] and pd.notna(r.get("_ay")):
+        elif _team_matches_series(pd.Series([r.get("away_team", "")]), away_team).iloc[0] and pd.notna(r.get("_ay")):
             a_focus_vals.append(float(r["_ay"]))
 
     return {
@@ -864,79 +1147,62 @@ def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_b
         "away_yc_avg": f"{sum(a_focus_vals) / len(a_focus_vals):.2f}" if a_focus_vals else "b/d",
     }
 
-def _referee_detailed_stats(ref_name: str | None) -> dict:
+
+def _referee_detailed_stats(matches_df: pd.DataFrame, ref_name: str | None) -> dict:
     empty = {
         "overall_yc": "b/d",
-        "overall_fouls": "b/d",
         "matches": 0,
         "by_season": pd.DataFrame(),
         "by_category": pd.DataFrame(),
     }
-    df = globals().get("df_fd")
-    if not ref_name or not isinstance(df, pd.DataFrame) or df.empty or "Referee" not in df.columns:
+    if not ref_name or not isinstance(matches_df, pd.DataFrame) or matches_df.empty or "referee" not in matches_df.columns:
         return empty
 
     last_token = ref_name.split()[-1].lower()
-    mask = df["Referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)
-    sub = df.loc[mask].copy()
+    sub = matches_df[matches_df["referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)].copy()
     if sub.empty:
         return empty
 
-    if "Date" in sub.columns:
-        sub["_dt"] = pd.to_datetime(sub["Date"], format="mixed", dayfirst=True, errors="coerce")
+    if "date" in sub.columns:
+        sub["_dt"] = pd.to_datetime(sub["date"], format="mixed", dayfirst=True, errors="coerce")
         sub = sub.sort_values("_dt", ascending=False)
         sub["_season"] = sub["_dt"].apply(_season_label_from_date)
         valid_seasons = [s for s in sub["_season"].dropna().unique() if s != "Nieznany sezon"][:5]
         if valid_seasons:
             sub = sub[sub["_season"].isin(valid_seasons)].copy()
     else:
-        sub["_season"] = "Baza"
+        sub["_season"] = "Baza CSV"
 
     if sub.empty:
         return empty
 
-    has_yc = any(c in sub.columns for c in ("HY", "AY"))
-    if has_yc:
-        hy = pd.to_numeric(sub["HY"], errors="coerce") if "HY" in sub.columns else pd.Series(0.0, index=sub.index)
-        ay = pd.to_numeric(sub["AY"], errors="coerce") if "AY" in sub.columns else pd.Series(0.0, index=sub.index)
-        sub["_yc"] = hy.fillna(0.0) + ay.fillna(0.0)
-    else:
-        sub["_yc"] = pd.NA
+    hy = pd.to_numeric(sub["home_yc"], errors="coerce") if "home_yc" in sub.columns else pd.Series(0.0, index=sub.index)
+    ay = pd.to_numeric(sub["away_yc"], errors="coerce") if "away_yc" in sub.columns else pd.Series(0.0, index=sub.index)
+    sub["_yc"] = pd.to_numeric(sub["total_yc"], errors="coerce") if "total_yc" in sub.columns else (hy.fillna(0.0) + ay.fillna(0.0))
 
-    has_fouls = any(c in sub.columns for c in ("HF", "AF"))
-    if has_fouls:
-        hf = pd.to_numeric(sub["HF"], errors="coerce") if "HF" in sub.columns else pd.Series(0.0, index=sub.index)
-        af = pd.to_numeric(sub["AF"], errors="coerce") if "AF" in sub.columns else pd.Series(0.0, index=sub.index)
-        sub["_fouls"] = hf.fillna(0.0) + af.fillna(0.0)
-    else:
-        sub["_fouls"] = pd.NA
-
-    league_col = "League" if "League" in sub.columns else None
+    league_col = "league_name" if "league_name" in sub.columns else None
     sub["_cat"] = sub[league_col].astype(str).apply(_classify_competition_bucket) if league_col else "Liga"
 
     def _agg_frame(group_col: str, col_label: str) -> pd.DataFrame:
         rows_out = []
         for grp, gdf in sub.groupby(group_col, sort=False):
             yc_num = pd.to_numeric(gdf["_yc"], errors="coerce").dropna()
-            f_num = pd.to_numeric(gdf["_fouls"], errors="coerce").dropna()
             rows_out.append({
                 col_label: grp,
                 "Mecze": len(gdf),
                 "Śr. kartek": round(float(yc_num.mean()), 2) if not yc_num.empty else "b/d",
-                "Śr. fauli": round(float(f_num.mean()), 2) if not f_num.empty else "b/d",
             })
         return pd.DataFrame(rows_out)
 
     all_yc = pd.to_numeric(sub["_yc"], errors="coerce").dropna()
-    all_fouls = pd.to_numeric(sub["_fouls"], errors="coerce").dropna()
 
     return {
         "overall_yc": f"{all_yc.mean():.2f}" if not all_yc.empty else "b/d",
-        "overall_fouls": f"{all_fouls.mean():.2f}" if not all_fouls.empty else "b/d",
         "matches": len(sub),
         "by_season": _agg_frame("_season", "Sezon"),
         "by_category": _agg_frame("_cat", "Kategoria rozgrywek"),
     }
+
 
 @st.cache_data(ttl=1800)
 def fetch_fixtures_for_date(date_str: str, api_key: str):
@@ -950,21 +1216,26 @@ def fetch_fixtures_for_date(date_str: str, api_key: str):
         fixture = item.get("fixture", {})
         league = item.get("league", {})
         teams = item.get("teams", {})
+        lid = league.get("id")
         country = league.get("country", "")
         lname = league.get("name", "")
-        if not is_tracked_match(country, lname):
+        if not is_tracked_match(country, lname, lid):
             continue
         rows.append({
             "fixture_id": fixture.get("id"),
             "date": (fixture.get("date") or "")[:10],
             "time": (fixture.get("date") or "")[11:16],
             "country": country,
+            "league_id": lid,
             "league": f"{country} - {lname}".strip(" -"),
             "home": teams.get("home", {}).get("name", ""),
             "away": teams.get("away", {}).get("name", ""),
+            "home_id": teams.get("home", {}).get("id"),
+            "away_id": teams.get("away", {}).get("id"),
             "referee": _parse_referee_name(fixture.get("referee")),
         })
     return rows
+
 
 def load_today_or_upcoming(api_key: str, lookahead_days: int = 7):
     today_matches = fetch_fixtures_for_date(TODAY_STR, api_key)
@@ -980,23 +1251,35 @@ def load_today_or_upcoming(api_key: str, lookahead_days: int = 7):
 
     return "Najbliższe mecze", []
 
-API_KEY = get_football_api_key()
 
-if not API_KEY:
+_api_key = get_football_api_key()
+_matches_db = load_matches_db()
+
+if not _api_key:
     st.warning("Brak API_FOOTBALL_KEY w st.secrets.")
 else:
     try:
-        heading, matches = load_today_or_upcoming(API_KEY, lookahead_days=7)
+        heading, matches = load_today_or_upcoming(_api_key, lookahead_days=7)
         st.subheader(heading)
         if not matches:
             st.info("Nie ma meczów w wybranych rozgrywkach.")
         else:
+            api_team_calls = 0
+            max_api_team_calls = 8
             for idx, m in enumerate(matches):
-                h_avg = _team_yc_avg(m["home"])
-                a_avg = _team_yc_avg(m["away"])
+                allow_h = api_team_calls < max_api_team_calls
+                h_avg = _team_yc_avg(_matches_db, m["home"], m.get("home_id"), _api_key, allow_api=allow_h)
+                if allow_h and h_avg != "b/d":
+                    api_team_calls += 1
+
+                allow_a = api_team_calls < max_api_team_calls
+                a_avg = _team_yc_avg(_matches_db, m["away"], m.get("away_id"), _api_key, allow_api=allow_a)
+                if allow_a and a_avg != "b/d":
+                    api_team_calls += 1
+
                 ref_name = m["referee"]
-                ref_stats = _referee_detailed_stats(ref_name) if ref_name else None
-                team_hist = _referee_team_history(ref_name, m["home"], m["away"], years_back=4) if ref_name else None
+                ref_stats = _referee_detailed_stats(_matches_db, ref_name) if ref_name else None
+                team_hist = _referee_team_history(_matches_db, ref_name, m["home"], m["away"], years_back=4) if ref_name else None
 
                 with st.container(border=True):
                     top_l, top_r = st.columns([4, 1])
@@ -1019,10 +1302,7 @@ else:
                     else:
                         label_ref = f"Sędzia: {ref_name} ({ref_stats['overall_yc']})"
                         with st.expander(label_ref, expanded=False):
-                            st.caption(
-                                f"Do 5 sezonów: śr. kartek **{ref_stats['overall_yc']}** · "
-                                f"śr. fauli **{ref_stats['overall_fouls']}** ({ref_stats['matches']} m.)"
-                            )
+                            st.caption(f"Do 5 sezonów (CSV): śr. kartek **{ref_stats['overall_yc']}** ({ref_stats['matches']} m.)")
                             if not ref_stats["by_season"].empty:
                                 st.markdown("**Sezony (do 5 wstecz)**")
                                 st.dataframe(ref_stats["by_season"], use_container_width=True, hide_index=True)
@@ -1047,7 +1327,7 @@ else:
                                 if ai_key and st.button("Wychwyć tendencje AI", key=f"ai_ref_{m['fixture_id']}_{idx}"):
                                     prompt_txt = (
                                         f"Mecz: {m['home']} vs {m['away']} ({m['league']}). Sędzia: {ref_name}. "
-                                        f"Ogólne śr. YC sędziego: {ref_stats['overall_yc']}, śr. fauli: {ref_stats['overall_fouls']}. "
+                                        f"Ogólne śr. YC sędziego: {ref_stats['overall_yc']}. "
                                         f"Śr. YC gospodarzy z tym sędzią: {team_hist['home_yc_avg']}, gości: {team_hist['away_yc_avg']}.\n"
                                         f"H2H sędziego:\n{team_hist['h2h'].to_string(index=False) if not team_hist['h2h'].empty else 'brak'}\n"
                                         f"Mecze z {m['home']}:\n{team_hist['home_hist'].head(10).to_string(index=False) if not team_hist['home_hist'].empty else 'brak'}\n"
@@ -1057,3 +1337,61 @@ else:
                                     st.markdown(run_ai(ai_key, prompt_txt))
     except Exception as e:
         st.error(f"Błąd pobierania meczów: {e}")
+
+    st.divider()
+    st.subheader("Zarządzanie bazą CSV (drużyny, sędziowie, kartki)")
+
+    col_a, col_b = st.columns(2)
+    season_val = _current_season_year()
+
+    with col_a:
+        st.markdown("**1. Baza drużyn po ligach (raz / w turach)**")
+        st.caption(f"Sezon: {season_val} · Skonfigurowanych lig: {len(TRACKED_LEAGUE_IDS)}")
+        if st.button("Pobierz zespoły z lig do CSV", key="btn_seed_teams", use_container_width=True):
+            if not TRACKED_LEAGUE_IDS:
+                st.warning("Uzupełnij najpierw listę TRACKED_LEAGUE_IDS.")
+            else:
+                try:
+                    n_lig, n_teams = seed_teams_for_leagues(_api_key, TRACKED_LEAGUE_IDS, season_val, skip_existing=True)
+                    st.cache_data.clear()
+                    st.success(f"Dobrano lig: {n_lig}, zapisano/zaktualizowano drużyn: {n_teams}.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Błąd pobierania drużyn: {e}")
+
+    with col_b:
+        st.markdown("**2. Aktualizacja po kolejce (np. poniedziałek)**")
+        days_back = st.number_input("Ile dni wstecz sprawdzić (FT)", min_value=1, max_value=14, value=4, key="upd_days_back")
+        if st.button("Aktualizuj bazę (po kolejce)", type="primary", key="btn_update_round", use_container_width=True):
+            try:
+                added_cnt, total_cnt = update_finished_round_cards(_api_key, TRACKED_LEAGUE_IDS, lookback_days=int(days_back))
+                st.cache_data.clear()
+                st.success(f"Dodano nowych meczów: {added_cnt}. Łącznie w bazie kartek: {total_cnt}.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Błąd aktualizacji bazy: {e}")
+
+    teams_now = load_teams_db()
+    matches_now = load_matches_db()
+
+    m1, m2 = st.columns(2)
+    m1.metric("Zespoły w CSV", len(teams_now))
+    m2.metric("Rozegrane mecze (kartki) w CSV", len(matches_now))
+
+    dl1, dl2 = st.columns(2)
+    if TEAMS_CSV_PATH.exists():
+        dl1.download_button(
+            "Pobierz teams_leagues.csv",
+            data=TEAMS_CSV_PATH.read_bytes(),
+            file_name="teams_leagues.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    if MATCHES_CSV_PATH.exists():
+        dl2.download_button(
+            "Pobierz cards_matches.csv",
+            data=MATCHES_CSV_PATH.read_bytes(),
+            file_name="cards_matches.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
