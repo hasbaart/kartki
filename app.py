@@ -1036,4 +1036,24 @@ else:
 
                             if team_hist and not team_hist["home_hist"].empty:
                                 st.markdown(f"**Mecze sędziego z gospodarzami ({m['home']}) — śr. YC zespołu: {team_hist['home_yc_avg']}**")
-                                st.dataframe(team_hist["
+                                st.dataframe(team_hist["home_hist"], use_container_width=True, hide_index=True)
+
+                            if team_hist and not team_hist["away_hist"].empty:
+                                st.markdown(f"**Mecze sędziego z gośćmi ({m['away']}) — śr. YC zespołu: {team_hist['away_yc_avg']}**")
+                                st.dataframe(team_hist["away_hist"], use_container_width=True, hide_index=True)
+
+                            if "run_ai" in globals() and callable(globals()["run_ai"]):
+                                ai_key = st.secrets.get("GEMINI_API_KEY", "")
+                                if ai_key and st.button("Wychwyć tendencje AI", key=f"ai_ref_{m['fixture_id']}_{idx}"):
+                                    prompt_txt = (
+                                        f"Mecz: {m['home']} vs {m['away']} ({m['league']}). Sędzia: {ref_name}. "
+                                        f"Ogólne śr. YC sędziego: {ref_stats['overall_yc']}, śr. fauli: {ref_stats['overall_fouls']}. "
+                                        f"Śr. YC gospodarzy z tym sędzią: {team_hist['home_yc_avg']}, gości: {team_hist['away_yc_avg']}.\n"
+                                        f"H2H sędziego:\n{team_hist['h2h'].to_string(index=False) if not team_hist['h2h'].empty else 'brak'}\n"
+                                        f"Mecze z {m['home']}:\n{team_hist['home_hist'].head(10).to_string(index=False) if not team_hist['home_hist'].empty else 'brak'}\n"
+                                        f"Mecze z {m['away']}:\n{team_hist['away_hist'].head(10).to_string(index=False) if not team_hist['away_hist'].empty else 'brak'}\n"
+                                        "Wypunktuj krótko i konkretnie: 1) mecze z udziałem obu drużyn, 2) tendencje kartkowe wobec gospodarzy i gości."
+                                    )
+                                    st.markdown(run_ai(ai_key, prompt_txt))
+    except Exception as e:
+        st.error(f"Błąd pobierania meczów: {e}")
