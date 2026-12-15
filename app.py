@@ -1,10 +1,17 @@
-import os, urllib.request, json, difflib
+import difflib
+import json
+import os
+import urllib.request
 from datetime import datetime
-import streamlit as st
-import pandas as pd
 import numpy as np
+import pandas as pd
+import streamlit as st
 
-st.set_page_config(page_title="Polowanie na kartki", page_icon="🟨", layout="wide")
+st.set_page_config(
+    page_title="Polowanie na kartki",
+    page_icon="🟨",
+    layout="wide",
+)
 
 SEASONS = ["2223", "2324", "2425", "2526", "2627"]
 FD_LEAGUES = {
@@ -625,51 +632,4 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                     hl = "BRAK DANYCH"
                     if not h2h.empty:
                         hl = "\n".join([
-                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}+{r['AY']}={r['Total_YC']}"
-                            for _, r in h2h.head(10).iterrows()
-                        ])
-                    gl = "BRAK"
-                    if pg:
-                        gl = "\n".join([
-                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
-                            for _, r in pg["tab"].head(5).iterrows()
-                        ])
-                    al = "BRAK"
-                    if pa:
-                        al = "\n".join([
-                            f"{r['Date']} {r['HomeTeam']}-{r['AwayTeam']} YC:{r['HY']}-{r['AY']} F:{r['HF']}-{r['AF']}"
-                            for _, r in pa["tab"].head(5).iterrows()
-                        ])
-                    ref_s = "BRAK DANYCH (M1=0)"
-                    if pr_top:
-                        ref_s = {k: v for k, v in pr_top.items() if not str(k).startswith("df_")}
-                    tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
-                    pkt = (
-                        f"MECZ: {gosp} vs {gosc} | {liga} | {dtm} | Sędzia: {aref or 'BRAK'} | "
-                        f"ZDARZENIE: {typ_final} @ {kurs}\n"
-                        f"S2 H2H ({len(h2h)}):\n{hl}\nS3 Ref CSV: {ref_s}\n"
-                        f"S4 {gosp}: YC={pg.get('yc')}/{pg.get('ycm')}, F={pg.get('fp')}/{pg.get('fw')}\n{gl}\n"
-                        f"S4 {gosc}: YC={pa.get('yc')}/{pa.get('ycm')}, F={pa.get('fp')}/{pa.get('fw')}\n{al}\n"
-                        f"S6 TABELA:\n{tab_s}\nS1/S5/S7/S8/S9: BRAK DANYCH"
-                    )
-                    try:
-                        st.markdown(run_ai(key, pkt))
-                    except Exception as e:
-                        st.error(f"Błąd API: {e}")
-
-else:
-    st.markdown(
-        """<style>
-        div[data-testid="stVerticalBlockBorderWrapper"]{padding:8px 10px!important;margin-bottom:-6px!important}
-        div[data-testid="stVerticalBlockBorderWrapper"] div[data-testid="stVerticalBlock"]{gap:.35rem!important}
-        div[data-testid="stHorizontalBlock"]{flex-direction:row!important;flex-wrap:nowrap!important;gap:6px!important}
-        div[data-testid="stHorizontalBlock"]>div{flex:1 1 0%!important;min-width:0!important}
-        button[kind="secondary"]{padding:2px 8px!important;min-height:32px!important;font-size:12px!important}
-        </style>""",
-        unsafe_allow_html=True,
-    )
-    t_feed, t_data = st.tabs(["📅 Mecze na dziś", "⚙️ Bazy CSV & Inna liga"])
-    with t_feed:
-        dzis_str = datetime.now().strftime("%Y-%m-%d")
-        c1, c2 = st.columns([2, 1])
-        tylko_33
+                            f"{r['Date']} {r['HomeTeam']
