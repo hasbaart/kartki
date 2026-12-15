@@ -629,13 +629,16 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                 st.error("Brak GEMINI_API_KEY w Secrets!")
             else:
                 with st.spinner("Analiza twardych danych..."):
-                    hl = "BRAK DANYCH"
-                    if not h2h.empty:
-                        hl = "\n".join([
-                            f"{r['Date']} {r['HomeTeam']
-                                        hl = "BRAK DANYCH" if h2h.empty else "\n".join(h2h.head(10).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["Total_YC"]), axis=1))
-                    gl = "BRAK" if not pg else "\n".join(pg["tab"].head(5).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["HY"]) + "-" + str(r["AY"]), axis=1))
-                    al = "BRAK" if not pa else "\n".join(pa["tab"].head(5).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["HY"]) + "-" + str(r["AY"]), axis=1))
+                                        hl = "BRAK DANYCH"
+                    gl = "BRAK"
+                    al = "BRAK"
+                    ref_s = "BRAK DANYCH (M1=0)"
+                    tab_s = "BRAK"
+                    pkt = (
+                        f"MECZ: {gosp} vs {gosc} | {liga} | "
+                        f"TYP: {typ_final} @ {kurs}"
+                    )
+
                     ref_s = {k: v for k, v in pr_top.items() if not str(k).startswith("df_")} if pr_top else "BRAK DANYCH (M1=0)"
                     tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
                     pkt = "MECZ: " + gosp + " vs " + gosc + " | " + liga + " | " + dtm + " | Sedzia: " + (aref or "BRAK") + " | TYP: " + typ_final + " @ " + str(kurs) + "\nS2 H2H:\n" + hl + "\nS3 REF:\n" + str(ref_s) + "\nS4 GOSP:\n" + gl + "\nS4 GOSC:\n" + al + "\nS6 TABELA:\n" + tab_s + "\nS1/S5/S7/S8/S9: BRAK DANYCH"
