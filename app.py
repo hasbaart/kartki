@@ -643,11 +643,12 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                     except Exception as e:
                         st.error(f"Błąd AI: {e}")
 import datetime as dt
+import re
+import pandas as pd
 import requests
 
 TODAY_STR = dt.date.today().isoformat()
 
-# Dopasowanie po parze (kraj, liga) lub po samych turniejach/pucharach (bez ogólnego "ligue 1", żeby nie łapało Kongo itp.)
 ALLOWED_COUNTRY_LEAGUES = {
     ("spain", "la liga"),
     ("spain", "laliga"),
@@ -706,6 +707,237 @@ def is_tracked_match(country: str, league_name: str) -> bool:
         return True
     return (c, l) in ALLOWED_COUNTRY_LEAGUES
 
+def _parse_referee_name(raw_ref: str | None) -> str | None:
+    if not raw_ref:
+        return None
+    cleaned = str(raw_ref).split(",")[0].strip()
+    if not cleaned or cleaned.lower() in {"tbd", "n/a", "none", "brak", "do potwierdzenia"}:
+        return None
+    return cleaned
+
+def _norm_team(name: str) -> str:
+    s = re.sub(r"\b(fc|cf|sc|ac|as|fk|sk|nk|afc|ssc|rc|cd|ud|sd|rcd|bv|sv|vfb|vfl|1\.|fsv)\b", " ", (name or "").lower())
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9ąćęłńóśźż ]+", " ", s)).strip()
+
+def _team_matches_series(series: pd.Series, target_team: str) -> pd.Series:
+    t_norm = _norm_team(target_team)
+    if not t_norm:
+        return pd.Series(False, index=series.index)
+    t_tokens = [tok for tok in t_norm.split() if len(tok) > 2]
+    main_tok = t_tokens[0] if t_tokens else t_norm
+
+    def _hit(val: str) -> bool:
+        v_norm = _norm_team(str(val))
+        if not v_norm:
+            return False
+        if t_norm == v_norm or t_norm in v_norm or v_norm in t_norm:
+            return True
+        return len(main_tok) >= 4 and re.search(rf"\b{re.escape(main_tok)}\b", v_norm) is not None
+
+    return series.fillna("").astype(str).apply(_hit)
+
+def _season_label_from_date(d: pd.Timestamp) -> str:
+    if pd.isna(d):
+        return "Nieznany sezon"
+    start_year = d.year if d.month >= 7 else d.year - 1
+    return f"{start_year}/{str(start_year + 1)[-2:]}"
+
+def _classify_competition_bucket(row_league: str) -> str:
+    s = (row_league or "").lower()
+    if any(k in s for k in ("world cup", "mistrzostwa świata", "euro", "nations league", "liga narodów", "qualif", "eliminac", "international", "friendly")):
+        return "Międzypaństwowe (MŚ / eliminacje / turnieje)"
+    if any(k in s for k in ("champions league", "liga mistrzów", "europa league", "liga europy", "conference league", "liga konferencji")):
+        return "Puchary europejskie (LM / LE / LKE)"
+    if any(k in s for k in ("cup", "puchar", "copa", "coupe", "pokal", "coppa", "taça", "taca")):
+        return "Puchary krajowe / ligowe"
+    return "Liga"
+
+def _team_yc_avg(team_name: str) -> str:
+    df = globals().get("df_fd")
+    if not isinstance(df, pd.DataFrame) or df.empty or not team_name:
+        return "b/d"
+    vals = []
+    for col_team, col_yc in [("HomeTeam", "HY"), ("AwayTeam", "AY")]:
+        if col_team in df.columns and col_yc in df.columns:
+            mask = _team_matches_series(df[col_team], team_name)
+            num = pd.to_numeric(df.loc[mask, col_yc], errors="coerce").dropna()
+            if not num.empty:
+                vals.extend(num.tolist())
+    return f"{sum(vals) / len(vals):.2f}" if vals else "b/d"
+
+def _referee_team_history(ref_name: str, home_team: str, away_team: str, years_back: int = 4) -> dict:
+    empty = {
+        "h2h": pd.DataFrame(),
+        "home_hist": pd.DataFrame(),
+        "away_hist": pd.DataFrame(),
+        "home_yc_avg": "b/d",
+        "away_yc_avg": "b/d",
+    }
+    df = globals().get("df_fd")
+    if not ref_name or not isinstance(df, pd.DataFrame) or df.empty or "Referee" not in df.columns:
+        return empty
+
+    last_token = ref_name.split()[-1].lower()
+    sub = df[df["Referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)].copy()
+    if sub.empty:
+        return empty
+
+    if "Date" in sub.columns:
+        sub["_dt"] = pd.to_datetime(sub["Date"], format="mixed", dayfirst=True, errors="coerce")
+        cutoff = pd.Timestamp.now() - pd.DateOffset(years=years_back)
+        recent = sub[sub["_dt"].isna() | (sub["_dt"] >= cutoff)].copy()
+        if not recent.empty:
+            sub = recent
+        sub = sub.sort_values("_dt", ascending=False)
+    else:
+        sub["_dt"] = pd.NaT
+
+    if "HomeTeam" not in sub.columns or "AwayTeam" not in sub.columns:
+        return empty
+
+    h_mask = _team_matches_series(sub["HomeTeam"], home_team) | _team_matches_series(sub["AwayTeam"], home_team)
+    a_mask = _team_matches_series(sub["HomeTeam"], away_team) | _team_matches_series(sub["AwayTeam"], away_team)
+    h2h_mask = h_mask & a_mask
+
+    hy = pd.to_numeric(sub["HY"], errors="coerce") if "HY" in sub.columns else pd.Series(pd.NA, index=sub.index)
+    ay = pd.to_numeric(sub["AY"], errors="coerce") if "AY" in sub.columns else pd.Series(pd.NA, index=sub.index)
+    sub["_hy"] = hy
+    sub["_ay"] = ay
+    sub["_tot_yc"] = hy.fillna(0.0) + ay.fillna(0.0) if ("HY" in sub.columns or "AY" in sub.columns) else pd.Series(pd.NA, index=sub.index)
+
+    def _format_table(frame: pd.DataFrame, focus_team: str | None = None) -> pd.DataFrame:
+        if frame.empty:
+            return pd.DataFrame()
+        out = []
+        for _, r in frame.iterrows():
+            d_str = r["_dt"].strftime("%Y-%m-%d") if pd.notna(r.get("_dt")) else str(r.get("Date", ""))
+            h_n = str(r.get("HomeTeam", ""))
+            a_n = str(r.get("AwayTeam", ""))
+            hy_v = r.get("_hy")
+            ay_v = r.get("_ay")
+            tot_v = r.get("_tot_yc")
+
+            focus_yc = "b/d"
+            if focus_team:
+                if _team_matches_series(pd.Series([h_n]), focus_team).iloc[0] and pd.notna(hy_v):
+                    focus_yc = int(hy_v) if float(hy_v).is_integer() else round(float(hy_v), 1)
+                elif _team_matches_series(pd.Series([a_n]), focus_team).iloc[0] and pd.notna(ay_v):
+                    focus_yc = int(ay_v) if float(ay_v).is_integer() else round(float(ay_v), 1)
+
+            row_dict = {
+                "Data": d_str,
+                "Rozgrywki": str(r.get("League", "")),
+                "Gospodarz": h_n,
+                "Gość": a_n,
+                "YC Gosp.": int(hy_v) if pd.notna(hy_v) and float(hy_v).is_integer() else (round(float(hy_v), 1) if pd.notna(hy_v) else "b/d"),
+                "YC Gość": int(ay_v) if pd.notna(ay_v) and float(ay_v).is_integer() else (round(float(ay_v), 1) if pd.notna(ay_v) else "b/d"),
+                "Łącznie YC": int(tot_v) if pd.notna(tot_v) and float(tot_v).is_integer() else (round(float(tot_v), 1) if pd.notna(tot_v) else "b/d"),
+            }
+            if focus_team:
+                row_dict["YC zespołu"] = focus_yc
+            out.append(row_dict)
+        return pd.DataFrame(out)
+
+    h_sub = sub[h_mask]
+    a_sub = sub[a_mask]
+    h2h_sub = sub[h2h_mask]
+
+    h_focus_vals = []
+    for _, r in h_sub.iterrows():
+        if _team_matches_series(pd.Series([r.get("HomeTeam", "")]), home_team).iloc[0] and pd.notna(r.get("_hy")):
+            h_focus_vals.append(float(r["_hy"]))
+        elif _team_matches_series(pd.Series([r.get("AwayTeam", "")]), home_team).iloc[0] and pd.notna(r.get("_ay")):
+            h_focus_vals.append(float(r["_ay"]))
+
+    a_focus_vals = []
+    for _, r in a_sub.iterrows():
+        if _team_matches_series(pd.Series([r.get("HomeTeam", "")]), away_team).iloc[0] and pd.notna(r.get("_hy")):
+            a_focus_vals.append(float(r["_hy"]))
+        elif _team_matches_series(pd.Series([r.get("AwayTeam", "")]), away_team).iloc[0] and pd.notna(r.get("_ay")):
+            a_focus_vals.append(float(r["_ay"]))
+
+    return {
+        "h2h": _format_table(h2h_sub, focus_team=None),
+        "home_hist": _format_table(h_sub, focus_team=home_team),
+        "away_hist": _format_table(a_sub, focus_team=away_team),
+        "home_yc_avg": f"{sum(h_focus_vals) / len(h_focus_vals):.2f}" if h_focus_vals else "b/d",
+        "away_yc_avg": f"{sum(a_focus_vals) / len(a_focus_vals):.2f}" if a_focus_vals else "b/d",
+    }
+
+def _referee_detailed_stats(ref_name: str | None) -> dict:
+    empty = {
+        "overall_yc": "b/d",
+        "overall_fouls": "b/d",
+        "matches": 0,
+        "by_season": pd.DataFrame(),
+        "by_category": pd.DataFrame(),
+    }
+    df = globals().get("df_fd")
+    if not ref_name or not isinstance(df, pd.DataFrame) or df.empty or "Referee" not in df.columns:
+        return empty
+
+    last_token = ref_name.split()[-1].lower()
+    mask = df["Referee"].fillna("").astype(str).str.lower().str.contains(re.escape(last_token), na=False)
+    sub = df.loc[mask].copy()
+    if sub.empty:
+        return empty
+
+    if "Date" in sub.columns:
+        sub["_dt"] = pd.to_datetime(sub["Date"], format="mixed", dayfirst=True, errors="coerce")
+        sub = sub.sort_values("_dt", ascending=False)
+        sub["_season"] = sub["_dt"].apply(_season_label_from_date)
+        valid_seasons = [s for s in sub["_season"].dropna().unique() if s != "Nieznany sezon"][:5]
+        if valid_seasons:
+            sub = sub[sub["_season"].isin(valid_seasons)].copy()
+    else:
+        sub["_season"] = "Baza"
+
+    if sub.empty:
+        return empty
+
+    has_yc = any(c in sub.columns for c in ("HY", "AY"))
+    if has_yc:
+        hy = pd.to_numeric(sub["HY"], errors="coerce") if "HY" in sub.columns else pd.Series(0.0, index=sub.index)
+        ay = pd.to_numeric(sub["AY"], errors="coerce") if "AY" in sub.columns else pd.Series(0.0, index=sub.index)
+        sub["_yc"] = hy.fillna(0.0) + ay.fillna(0.0)
+    else:
+        sub["_yc"] = pd.NA
+
+    has_fouls = any(c in sub.columns for c in ("HF", "AF"))
+    if has_fouls:
+        hf = pd.to_numeric(sub["HF"], errors="coerce") if "HF" in sub.columns else pd.Series(0.0, index=sub.index)
+        af = pd.to_numeric(sub["AF"], errors="coerce") if "AF" in sub.columns else pd.Series(0.0, index=sub.index)
+        sub["_fouls"] = hf.fillna(0.0) + af.fillna(0.0)
+    else:
+        sub["_fouls"] = pd.NA
+
+    league_col = "League" if "League" in sub.columns else None
+    sub["_cat"] = sub[league_col].astype(str).apply(_classify_competition_bucket) if league_col else "Liga"
+
+    def _agg_frame(group_col: str, col_label: str) -> pd.DataFrame:
+        rows_out = []
+        for grp, gdf in sub.groupby(group_col, sort=False):
+            yc_num = pd.to_numeric(gdf["_yc"], errors="coerce").dropna()
+            f_num = pd.to_numeric(gdf["_fouls"], errors="coerce").dropna()
+            rows_out.append({
+                col_label: grp,
+                "Mecze": len(gdf),
+                "Śr. kartek": round(float(yc_num.mean()), 2) if not yc_num.empty else "b/d",
+                "Śr. fauli": round(float(f_num.mean()), 2) if not f_num.empty else "b/d",
+            })
+        return pd.DataFrame(rows_out)
+
+    all_yc = pd.to_numeric(sub["_yc"], errors="coerce").dropna()
+    all_fouls = pd.to_numeric(sub["_fouls"], errors="coerce").dropna()
+
+    return {
+        "overall_yc": f"{all_yc.mean():.2f}" if not all_yc.empty else "b/d",
+        "overall_fouls": f"{all_fouls.mean():.2f}" if not all_fouls.empty else "b/d",
+        "matches": len(sub),
+        "by_season": _agg_frame("_season", "Sezon"),
+        "by_category": _agg_frame("_cat", "Kategoria rozgrywek"),
+    }
+
 @st.cache_data(ttl=1800)
 def fetch_fixtures_for_date(date_str: str, api_key: str):
     url = "https://v3.football.api-sports.io/fixtures"
@@ -726,9 +958,11 @@ def fetch_fixtures_for_date(date_str: str, api_key: str):
             "fixture_id": fixture.get("id"),
             "date": (fixture.get("date") or "")[:10],
             "time": (fixture.get("date") or "")[11:16],
+            "country": country,
             "league": f"{country} - {lname}".strip(" -"),
             "home": teams.get("home", {}).get("name", ""),
             "away": teams.get("away", {}).get("name", ""),
+            "referee": _parse_referee_name(fixture.get("referee")),
         })
     return rows
 
@@ -758,15 +992,48 @@ else:
             st.info("Nie ma meczów w wybranych rozgrywkach.")
         else:
             for idx, m in enumerate(matches):
+                h_avg = _team_yc_avg(m["home"])
+                a_avg = _team_yc_avg(m["away"])
+                ref_name = m["referee"]
+                ref_stats = _referee_detailed_stats(ref_name) if ref_name else None
+                team_hist = _referee_team_history(ref_name, m["home"], m["away"], years_back=4) if ref_name else None
+
                 with st.container(border=True):
-                    c1, c2 = st.columns([4, 1])
-                    with c1:
-                        st.markdown(f"**{m['date']} · {m['time']}** · {m['league']}")
-                        st.markdown(f"### {m['home']} vs {m['away']}")
-                    with c2:
+                    top_l, top_r = st.columns([4, 1])
+                    with top_l:
+                        st.caption(f"{m['date']} · {m['time']} · {m['league']}")
+                        st.markdown(
+                            f"<div style='font-size:0.95rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'>"
+                            f"{m['home']} vs {m['away']}</div>",
+                            unsafe_allow_html=True,
+                        )
+                        st.caption(f"Śr. kartek (YC): {m['home']} **{h_avg}** vs **{a_avg}** {m['away']}")
+                    with top_r:
                         if st.button("Analizuj", key=f"btn_tile_{m['fixture_id']}_{idx}", use_container_width=True):
                             st.session_state["selected_match"] = m
                             st.session_state["view"] = "match"
                             st.rerun()
-    except Exception as e:
-        st.error(f"Błąd pobierania meczów: {e}")
+
+                    if not ref_name:
+                        st.caption("Sędzia: do potwierdzenia")
+                    else:
+                        label_ref = f"Sędzia: {ref_name} ({ref_stats['overall_yc']})"
+                        with st.expander(label_ref, expanded=False):
+                            st.caption(
+                                f"Do 5 sezonów: śr. kartek **{ref_stats['overall_yc']}** · "
+                                f"śr. fauli **{ref_stats['overall_fouls']}** ({ref_stats['matches']} m.)"
+                            )
+                            if not ref_stats["by_season"].empty:
+                                st.markdown("**Sezony (do 5 wstecz)**")
+                                st.dataframe(ref_stats["by_season"], use_container_width=True, hide_index=True)
+                            if not ref_stats["by_category"].empty:
+                                st.markdown("**Rozbicie na rozgrywki**")
+                                st.dataframe(ref_stats["by_category"], use_container_width=True, hide_index=True)
+
+                            if team_hist and not team_hist["h2h"].empty:
+                                st.markdown(f"**Ważne: mecze sędziego z udziałem obu rywali ({m['home']} vs {m['away']})**")
+                                st.dataframe(team_hist["h2h"], use_container_width=True, hide_index=True)
+
+                            if team_hist and not team_hist["home_hist"].empty:
+                                st.markdown(f"**Mecze sędziego z gospodarzami ({m['home']}) — śr. YC zespołu: {team_hist['home_yc_avg']}**")
+                                st.dataframe(team_hist["
