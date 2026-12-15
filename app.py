@@ -639,9 +639,9 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         f"TYP: {typ_final} @ {kurs}"
                     )
                     try:
-                st.markdown(run_ai(key, pkt))
+                        st.markdown(run_ai(key, pkt))
                     except Exception as e:
-                    st.error(f"Błąd AI: {e}")
+                        st.error(f"Błąd AI: {e}")
     else:
     st.subheader("Mecze w bazie (CSV)")
     if df_fd.empty:
