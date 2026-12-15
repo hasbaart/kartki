@@ -642,9 +642,61 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         st.markdown(run_ai(key, pkt))
                     except Exception as e:
                         st.error(f"Błąd AI: {e}")
-st.subheader("Mecze w bazie (CSV)")
-if df_fd.empty:
-    st.info("Brak meczów w bazie.")
+import datetime as dt
+import requests
+
+TODAY_STR = dt.date.today().isoformat()  # "2026-12-15"
+
+def get_football_api_key() -> str:
+    for k in ("API_FOOTBALL_KEY", "APIFOOTBALL_KEY", "API_SPORTS_KEY", "APISPORTS_KEY", "FOOTBALL_API_KEY"):
+        if k in st.secrets and st.secrets[k]:
+            return str(st.secrets[k]).strip()
+    return ""
+
+API_KEY = get_football_api_key()
+
+@st.cache_data(ttl=1800)
+def fetch_today_fixtures(date_str: str, api_key: str):
+    if not api_key:
+        return []
+    url = "https://v3.football.api-sports.io/fixtures"
+    headers = {"x-apisports-key": api_key}
+    resp = requests.get(url, headers=headers, params={"date": date_str}, timeout=15)
+    resp.raise_for_status()
+    data = resp.json().get("response", [])
+    rows = []
+    for item in data:
+        fixture = item.get("fixture", {})
+        league = item.get("league", {})
+        teams = item.get("teams", {})
+        rows.append({
+            "fixture_id": fixture.get("id"),
+            "time": (fixture.get("date") or "")[11:16],
+            "league": f"{league.get('country', '')} - {league.get('name', '')}".strip(" -"),
+            "home": teams.get("home", {}).get("name", ""),
+            "away": teams.get("away", {}).get("name", ""),
+        })
+    return rows
+
+st.subheader(f"Dzisiejsze mecze ({TODAY_STR})")
+
+if not API_KEY:
+    st.warning("Nie znaleziono klucza API w st.secrets — sprawdź nazwę klucza w ustawieniach Secrets.")
 else:
-    cols = [c for c in ["Date", "League", "HomeTeam", "AwayTeam", "Referee", "HY", "AY"] if c in df_fd.columns]
-    st.dataframe(df_fd[cols].tail(50) if cols else df_fd.tail(50), use_container_width=True, hide_index=True)
+    try:
+        today_matches = fetch_today_fixtures(TODAY_STR, API_KEY)
+        if not today_matches:
+            st.info("Brak meczów na dzisiaj w API.")
+        else:
+            options = {
+                f"{m['time']} | {m['league']} | {m['home']} vs {m['away']}": m
+                for m in today_matches
+            }
+            chosen_label = st.selectbox("Wybierz mecz do analizy:", list(options.keys()))
+            chosen = options[chosen_label]
+            if st.button("Analizuj wybrany mecz", type="primary"):
+                st.session_state["selected_match"] = chosen
+                st.session_state["view"] = "match"
+                st.rerun()
+    except Exception as e:
+        st.error(f"Błąd pobierania dzisiejszych meczów: {e}")
