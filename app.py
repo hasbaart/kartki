@@ -634,7 +634,7 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         hl = "\n".join([
                             f"{r['Date']} {r['HomeTeam']
                     hl = "\n".join(h2h.head(10).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["Total_YC"]), axis=1)) if not h2h.empty else "BRAK DANYCH"
-                    gl = "\n".join(pg["tab"].head(5).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["HY"]) + "-" + str(r["AY"]), axis=1)) if pg else "BRAK"
+                    gl = "BRAK" if not pg else "\n".join(pg["tab"].head(5).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["HY"]) + "-" + str(r["AY"]), axis=1))
                     al = "\n".join(pa["tab"].head(5).apply(lambda r: str(r["Date"]) + " " + str(r["HomeTeam"]) + "-" + str(r["AwayTeam"]) + " YC:" + str(r["HY"]) + "-" + str(r["AY"]), axis=1)) if pa else "BRAK"
                     ref_s = {k: v for k, v in pr_top.items() if not str(k).startswith("df_")} if pr_top else "BRAK DANYCH (M1=0)"
                     tab_s = dtab.to_string(index=False) if not dtab.empty else "BRAK"
