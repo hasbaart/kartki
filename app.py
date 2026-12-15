@@ -657,7 +657,24 @@ TODAY_STR = dt.date.today().isoformat()
 
 # Wpisz dokładne ID swoich 33 rozgrywek + pucharów z API-Football
 TRACKED_LEAGUE_IDS: list[int] = [
-    # Przykład: 39, 140, 78, 135, 61, 106, 2, 3, 848
+    140, 141,  # Hiszpania: La Liga, Segunda Division
+    78, 79,    # Niemcy: Bundesliga, 2. Bundesliga
+    135, 136,  # Wlochy: Serie A, Serie B
+    265,       # Chile: Primera Division
+    307,       # Arabia Saudyjska: Pro League
+    345,       # Czechy: 1. Liga
+    61,        # Francja: Ligue 1
+    262,       # Meksyk: Liga MX
+    203,       # Turcja: Super Lig
+    94,        # Portugalia: Primeira Liga
+    106, 107,  # Polska: Ekstraklasa, I Liga
+    283,       # Rumunia: Liga I
+    286,       # Serbia: Super Liga
+    172,       # Bulgaria: First League
+    128,       # Argentyna: Liga Profesional
+    71,        # Brazylia: Serie A
+    2, 3, 848, # UEFA: LM, LE, LKE
+    1, 4,      # World Cup, Euro 
 ]
 
 # Dopasowanie po parze (kraj, liga) lub po turniejach/pucharach (bez ogólnego "ligue 1")
