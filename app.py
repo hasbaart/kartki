@@ -642,7 +642,7 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         st.markdown(run_ai(key, pkt))
                     except Exception as e:
                         st.error(f"Błąd AI: {e}")
- import datetime as dt
+import datetime as dt
 import requests
 
 TODAY_STR = dt.date.today().isoformat()
