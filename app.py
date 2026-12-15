@@ -12,7 +12,6 @@ st.set_page_config(
     page_icon="🟨",
     layout="wide",
 )
-
 SEASONS = ["2223", "2324", "2425", "2526", "2627"]
 FD_LEAGUES = {
     "Niemcy - Bundesliga": "D1",
@@ -83,7 +82,6 @@ RYNKI_KARTKI = [
     "Czerwona kartka w meczu: TAK",
     "Inny / Własny rynek",
 ]
-
 
 def safe_read(p):
     try:
@@ -471,6 +469,8 @@ def run_ai(key, txt):
 st.title("🟨 Polowanie na kartki")
 apifb_key = st.secrets.get("API_FOOTBALL_KEY", "")
 df_fd = safe_read(CSV_F)
+df_fd = safe_read(CSV_F)
+st.write("CSV exists:", os.path.exists(CSV_F), "rows:", len(df_fd))
 df_api = safe_read(API_CACHE_F)
 rdf = safe_read(REF_F)
 
