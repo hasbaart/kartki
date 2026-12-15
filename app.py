@@ -629,7 +629,7 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                 st.error("Brak GEMINI_API_KEY w Secrets!")
             else:
                 with st.spinner("Analiza twardych danych..."):
-                                        hl = "BRAK DANYCH"
+                    hl = "BRAK DANYCH"
                     gl = "BRAK"
                     al = "BRAK"
                     ref_s = "BRAK DANYCH (M1=0)"
