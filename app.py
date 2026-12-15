@@ -638,5 +638,15 @@ elif st.session_state.view == "match" and st.session_state.sel_match is not None
                         f"MECZ: {gosp} vs {gosc} | {liga} | "
                         f"TYP: {typ_final} @ {kurs}"
                     )
-
-                    
+                        try:
+                        st.markdown(run_ai(key, pkt))
+                        except Exception as e:
+                        st.error(f"Błąd AI: {e}")
+    else:
+    st.subheader("Mecze w bazie (CSV)")
+    if df_fd.empty:
+        st.info("Brak meczów w bazie.")
+    else:
+        cols = [c for c in ["Date", "League", "HomeTeam", "AwayTeam", "Referee", "HY", "AY"] if c in df_fd.columns]
+        st.dataframe(df_fd[cols].tail(50) if cols else df_fd.tail(50), use_container_width=True, hide_index=True)
+  
